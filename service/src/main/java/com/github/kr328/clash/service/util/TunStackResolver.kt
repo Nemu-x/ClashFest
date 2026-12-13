@@ -10,7 +10,8 @@ package com.github.kr328.clash.service.util
  * Precedence (highest first):
  *  1. **Operator lock** — an `X-Network-Stack` subscription header of `system`/`gvisor`/`mixed`/`mips`
  *     forces that stack, over the user's manual choice (operator policy, like the share-links lock).
- *     A header value of `auto` (or absent) means "don't lock" and falls through.
+ *     A header value of `auto` means "use the stack my config declares": the subscription's
+ *     `tun.stack` wins the same way. Without a declared stack (or without the header) it falls through.
  *  2. **User setting** — an explicit app-setting choice of `system`/`gvisor`/`mixed`/`mips`.
  *  3. **[AUTO] setting** — follow the *subscription*: the active profile's composed `config.yaml`
  *     declares `tun.stack` (mixed→mixed, system→system, gvisor→gvisor, mips→mips). Falls back to [DEFAULT] when
@@ -35,9 +36,8 @@ object TunStackResolver {
      *                       when [setting] is [AUTO].
      */
     fun resolve(setting: String, operatorStack: String?, configYaml: String?): String {
-        // 1. Operator lock wins outright.
-        val operator = operatorStack?.trim()?.lowercase()
-        if (operator != null && operator != AUTO && operator in KNOWN) return operator
+        // 1. Operator lock wins outright (`auto` = the config's own tun.stack).
+        operatorLock(operatorStack, configYaml)?.let { return it }
 
         // 2. Explicit user override.
         val user = setting.trim().lowercase()
@@ -45,14 +45,26 @@ object TunStackResolver {
 
         // 3. Auto → follow the subscription's declared tun.stack.
         if (user == AUTO) {
-            val declared = runCatching {
-                val root = configYaml?.let { MihomoConfigDocument.parse(it)?.root }
-                (root?.get("tun") as? Map<*, *>)?.get("stack")?.toString()?.trim()?.lowercase()
-            }.getOrNull()
-            if (declared != null && declared in KNOWN) return declared
+            declaredStack(configYaml)?.let { return it }
         }
 
         // 4. Default.
         return DEFAULT
     }
+
+    /**
+     * The stack the operator's `X-Network-Stack` header forces, or null when it forces none: an
+     * explicit stack, or for `auto` the stack the subscription's config declares. A fresh install
+     * keeps the `system` app setting, so without this `auto` never reached the config.
+     */
+    fun operatorLock(operatorStack: String?, configYaml: String?): String? {
+        val operator = operatorStack?.trim()?.lowercase() ?: return null
+        if (operator == AUTO) return declaredStack(configYaml)
+        return operator.takeIf { it in KNOWN }
+    }
+
+    private fun declaredStack(configYaml: String?): String? = runCatching {
+        val root = configYaml?.let { MihomoConfigDocument.parse(it)?.root }
+        (root?.get("tun") as? Map<*, *>)?.get("stack")?.toString()?.trim()?.lowercase()
+    }.getOrNull()?.takeIf { it in KNOWN }
 }

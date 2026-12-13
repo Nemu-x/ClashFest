@@ -48,7 +48,7 @@ because these existed before our operator API.
 | `announce` / `Announce` / `Announcement` / `X-Announcement` | string (UTF-8 or `base64:`) | Operator broadcast — home announcement card body. A literal `\n` (two characters) becomes a line break. |
 | `announce-url` / `Announcement-URL` / `X-Announcement-URL` | URL | Tap target for the announcement bar |
 | `share-links` / `X-Share-Links` / `X-Share-Links-Policy` | boolean | **Per-subscription:** hides Share/Copy-link actions and locks URL editing for that profile |
-| `X-Network-Stack` / `Network-Stack` / `X-NetworkStack-enabled` | enum `system`\|`gvisor`\|`mixed`\|`mips`\|`auto` | **Per-subscription:** locks the TUN stack over the user's setting (`auto` = don't lock). Default is `system`. See [operator-api/headers.md](operator-api/headers.md#x-network-stack). |
+| `X-Network-Stack` / `Network-Stack` / `X-NetworkStack-enabled` | enum `system`\|`gvisor`\|`mixed`\|`mips`\|`auto` | **Per-subscription:** locks the TUN stack over the user's setting (`auto` = the stack the subscription's `tun.stack` declares; none declared = don't lock). Default is `system`. See [operator-api/headers.md](operator-api/headers.md#x-network-stack). |
 | `X-Update-On-Connect` | `always` | **Per-subscription:** refetch the subscription in the background on every connect. Without it a connect refetches only when the timer missed an update. |
 | `X-Subscription-Url` | `https://` URL | **Per-subscription:** the subscription moved here. The client checks the new URL with a real fetch, then rewrites the profile's URL. |
 | `X-Subscription-Fallback-Url` | `https://` URL | **Per-subscription:** spare address. When the main address stops answering, the client fetches this one and, if it works, switches the profile to it. |

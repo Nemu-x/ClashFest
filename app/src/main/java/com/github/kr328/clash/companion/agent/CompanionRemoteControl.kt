@@ -28,6 +28,8 @@ import com.github.kr328.clash.remote.StatusClient
 import com.github.kr328.clash.service.model.Profile
 import com.github.kr328.clash.service.remote.IProxyDelayObserver
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.TunStackResolver
+import com.github.kr328.clash.service.util.importedDir
 import com.github.kr328.clash.service.util.sendConnectionsChanged
 import com.github.kr328.clash.util.AboutVersions
 import com.github.kr328.clash.util.ImportRetry
@@ -44,6 +46,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import com.github.kr328.clash.companion.protocol.ProxyGroup as WireGroup
@@ -417,9 +420,12 @@ class CompanionRemoteControl(
         when (key) {
             KEY_IPV6 -> store.allowIpv6 = value.boolean
             KEY_TUN_STACK -> {
-                val locked = store.activeProfile?.let { store.subscriptionNetworkStackFor(it) }
-                    ?.trim()?.lowercase()
-                if (locked != null && locked in OPERATOR_STACK_LOCKS) {
+                val uuid = store.activeProfile
+                val config = uuid?.let {
+                    runCatching { File(context.importedDir.resolve(it.toString()), "config.yaml").readText() }.getOrNull()
+                }
+                val locked = TunStackResolver.operatorLock(uuid?.let { store.subscriptionNetworkStackFor(it) }, config)
+                if (locked != null) {
                     throw CompanionHooks.Refused("the TUN stack is locked to $locked by the subscription operator")
                 }
                 store.tunStackMode = value.content
@@ -466,8 +472,6 @@ class CompanionRemoteControl(
         const val KEY_TUN_STACK = "tun_stack"
         val TUN_STACKS = listOf("auto", "system", "gvisor", "mixed", "mips")
 
-        /** `X-Network-Stack` values that lock the stack (TunStackResolver); `auto` does not. */
-        val OPERATOR_STACK_LOCKS = setOf("system", "gvisor", "mixed", "lwip", "mips")
         const val ACTION_HEALTHCHECK_ALL = "healthcheck_all"
         const val ACTION_RECONNECT = "reconnect"
         const val SINGLE_DELAY_SLACK_MS = 5_000L
