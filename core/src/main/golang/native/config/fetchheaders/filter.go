@@ -23,6 +23,7 @@ var allowlist = map[string]struct{}{
 	"x-desync": {},
 	"x-update-on-connect": {},
 	"x-auto-connect":      {},
+	"x-subscription-url":  {}, "x-subscription-fallback-url": {},
 	"x-branding-enabled": {},
 	"x-brand-name":       {}, "x-brand-tagline": {}, "x-brand-logo-url": {}, "x-brand-logo-light-url": {},
 	"x-brand-accent-color": {}, "x-brand-website-url": {}, "x-brand-support-url": {},

@@ -63,6 +63,14 @@ class OperatorPolicyHeadersTest {
     }
 
     @Test
+    fun reads_the_fallback_url() {
+        fun of(v: String) = OperatorPolicyHeaders.policyOf(snapshot("""{"x-subscription-fallback-url":"$v"}""")).fallbackUrl
+        assertEquals("https://spare.example.net/sub/1", of("https://spare.example.net/sub/1"))
+        assertNull(of("http://spare.example.net/sub/1"))
+        assertNull(OperatorPolicyHeaders.policyOf(snapshot("""{}""")).fallbackUrl)
+    }
+
+    @Test
     fun auto_stack_is_kept_as_explicit_unlock() {
         assertEquals("auto", OperatorPolicyHeaders.policyOf(snapshot("""{"x-network-stack":"auto"}""")).networkStack)
     }

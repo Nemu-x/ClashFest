@@ -1405,4 +1405,5 @@
     <string name="auto_connect_on_boot_summary">Включать VPN при каждой загрузке устройства, даже если до этого он был выключен. Удобно на телевизоре.</string>
     <string name="auto_connect_on_open_title">Подключаться при открытии приложения</string>
     <string name="auto_connect_on_open_summary">Включать VPN при запуске приложения, если он выключен.</string>
+    <string name="toast_subscription_moved">%1$s: провайдер перенёс подписку на %2$s</string>
 </resources>

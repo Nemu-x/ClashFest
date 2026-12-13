@@ -826,6 +826,12 @@ class MainActivity : BaseActivity<MainDesign>() {
                 getString(R.string.toast_profile_updated_complete, name),
                 ToastDuration.Long
             )
+            ServiceStore(this@MainActivity).consumeSubscriptionMovedTo(uuid)?.let { host ->
+                design?.showToast(
+                    getString(R.string.toast_subscription_moved, name, host),
+                    ToastDuration.Long,
+                )
+            }
             // Surface the one-shot "our merge broke an otherwise-valid config"
             // marker set by ProfileProcessor (the update still committed).
             if (ServiceStore(this@MainActivity).consumeUpdateEngineWarning(uuid)) {

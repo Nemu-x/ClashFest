@@ -1413,4 +1413,5 @@ Password: %4$s</string>
     <string name="auto_connect_on_boot_summary">Turn the VPN on every time the device boots, even if it was off before. Handy on a TV.</string>
     <string name="auto_connect_on_open_title">Connect when the app opens</string>
     <string name="auto_connect_on_open_summary">Turn the VPN on when you launch the app, if it is off.</string>
+    <string name="toast_subscription_moved">%1$s: your provider moved the subscription to %2$s</string>
 </resources>
