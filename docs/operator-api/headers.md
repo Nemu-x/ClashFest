@@ -383,7 +383,7 @@ X-Brand-Proxy-Group-Layout: dropdown
 | | |
 |---|---|
 | Type | `always` (also `true` / `1` / `yes` / `on`) |
-| Status | **v1** |
+| Status | **v1** · since **1.5.0** |
 | Needs `X-Branding-Enabled`? | **No**: operator policy, applies unbranded. |
 | Applied to | Refetch the subscription on **every** connect, in the background after the tunnel is up; the connect is not delayed. |
 | Default | Header absent: a connect refetches only when the timer missed an update. |
@@ -444,7 +444,7 @@ X-Bypass-Preset: ru
 | | |
 |---|---|
 | Type | absolute `https://` URL |
-| Status | **v1** |
+| Status | **v1** · since **1.5.0** |
 | Needs `X-Branding-Enabled`? | **No**: operator policy, applies unbranded. |
 | Applied to | The profile's subscription URL: move users to a new domain without sending each of them a new link. |
 | `X-Subscription-Url` | The subscription lives here now. On the update that receives it, the client fetches the new URL once; only if that fetch succeeds does it rewrite the profile's URL (the user sees a short notice). If it fails, the update keeps the current result and tries again next time. Keep serving the header from the old address until users have moved. |
@@ -462,7 +462,7 @@ X-Subscription-Fallback-Url: https://sub.spare-domain.net/api/sub/abc123
 | | |
 |---|---|
 | Type | comma list of `boot`, `open`; or `always` (both) / `none` |
-| Status | **v1** |
+| Status | **v1** · since **1.5.0** |
 | Needs `X-Branding-Enabled`? | **No**: operator policy, applies unbranded. |
 | Applied to | The default of Settings → App → "Connect when the device starts" (`boot`) and "Connect when the app opens" (`open`). |
 | Default | Header absent: both off. |
