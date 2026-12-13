@@ -353,6 +353,31 @@ class ServiceStore(context: Context) {
         }.apply()
     }
 
+    /** Per-profile `X-Auto-Connect` default (`boot,open` / `boot` / `open` / `none`), see [com.github.kr328.clash.service.util.AutoConnectPolicy]. */
+    fun subscriptionAutoConnectFor(uuid: UUID): String? =
+        rawPrefs.getString("subscription_auto_connect_$uuid", null)
+
+    fun setSubscriptionAutoConnectFor(uuid: UUID, value: String?) {
+        rawPrefs.edit().also { e ->
+            if (value.isNullOrBlank()) e.remove("subscription_auto_connect_$uuid")
+            else e.putString("subscription_auto_connect_$uuid", value)
+        }.apply()
+    }
+
+    /**
+     * The user's own auto-connect switches: "" = never touched (the operator's `X-Auto-Connect`
+     * default applies), "true" / "false" = the user's choice, which always wins.
+     */
+    var autoConnectOnBootChoice by store.string(
+        key = "auto_connect_on_boot",
+        defaultValue = ""
+    )
+
+    var autoConnectOnOpenChoice by store.string(
+        key = "auto_connect_on_open",
+        defaultValue = ""
+    )
+
     /** Drops every per-profile operator policy on profile delete. */
     fun clearSubscriptionPoliciesFor(uuid: UUID) {
         rawPrefs.edit()
@@ -362,6 +387,7 @@ class ServiceStore(context: Context) {
             .remove("subscription_bypass_preset_offered_$uuid")
             .remove("subscription_desync_policy_$uuid")
             .remove("subscription_update_on_connect_$uuid")
+            .remove("subscription_auto_connect_$uuid")
             .apply()
     }
 
