@@ -189,6 +189,9 @@ class ProfileReceiver : BroadcastReceiver() {
 
             try {
                 ProfileProcessor.update(context, uuid, null)
+                if (imported.source.startsWith("https://", true)) {
+                    SubscriptionHeaderSync(context).updateFlow(imported)
+                }
 
                 ImportedDao().queryByUUID(uuid)?.let { scheduleNext(context, it) }
                 context.sendProfileUpdateCompleted(uuid)
