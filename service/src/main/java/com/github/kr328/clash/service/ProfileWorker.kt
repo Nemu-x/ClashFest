@@ -106,6 +106,8 @@ class ProfileWorker : BaseService() {
 
             ProfileReceiver.scheduleNext(this, imported)
         } catch (e: Exception) {
+            ProfileReceiver.scheduleRetry(this, imported)
+
             failed(imported.uuid, imported.name, e)
         }
     }

@@ -342,6 +342,17 @@ class ServiceStore(context: Context) {
         }.apply()
     }
 
+    /** Per-profile `X-Update-On-Connect: always`: refetch the subscription on every connect. */
+    fun subscriptionUpdateOnConnectFor(uuid: UUID): Boolean =
+        rawPrefs.getBoolean("subscription_update_on_connect_$uuid", false)
+
+    fun setSubscriptionUpdateOnConnectFor(uuid: UUID, value: Boolean) {
+        rawPrefs.edit().also { e ->
+            if (value) e.putBoolean("subscription_update_on_connect_$uuid", true)
+            else e.remove("subscription_update_on_connect_$uuid")
+        }.apply()
+    }
+
     /** Drops every per-profile operator policy on profile delete. */
     fun clearSubscriptionPoliciesFor(uuid: UUID) {
         rawPrefs.edit()
@@ -350,6 +361,7 @@ class ServiceStore(context: Context) {
             .remove("subscription_bypass_preset_$uuid")
             .remove("subscription_bypass_preset_offered_$uuid")
             .remove("subscription_desync_policy_$uuid")
+            .remove("subscription_update_on_connect_$uuid")
             .apply()
     }
 
