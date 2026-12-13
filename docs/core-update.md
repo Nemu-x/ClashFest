@@ -25,9 +25,12 @@ git checkout -b chore/core-X.Y.Z
 git -C core/src/foss/golang/clash fetch --depth=1 origin tag vX.Y.Z
 git -C core/src/foss/golang/clash checkout vX.Y.Z
 
-# 1b. check the ClashFest patch series still applies (see docs/core-patches.md);
-#     Gradle does this before every Go build, but failing here is cheaper
-for p in core/patches/mihomo/*.patch; do git -C core/src/foss/golang/clash apply --check "$p" || echo "REBASE $p"; done
+# 1b. check the ClashFest patch series still applies IN ORDER, with plain `git apply` like
+#     :core:applyCorePatches (see docs/core-patches.md). Checking each patch alone against the
+#     bare tag is misleading: later patches build on files earlier ones add (direct_desync.go, …).
+#     The first FAIL is the patch to rebase; undo the partial series afterwards.
+( cd core/src/foss/golang/clash && for p in ../../../../patches/mihomo/*.patch; do
+    git apply "$p" || { echo "REBASE $p"; break; }; done; git reset -q --hard && git clean -fdq )
 
 # 2. bump the mihomo require line in both go.mod (cosmetic, replace wins, but keeps `go list` honest)
 sed -i 's#metacubex/mihomo v<old>#metacubex/mihomo vX.Y.Z#' core/src/foss/golang/go.mod core/src/main/golang/go.mod
@@ -43,6 +46,33 @@ adb logcat | grep "Init core"      # gitVersion must show the NEW tag
 
 The submodule shows as modified after a build: that is the patch series applied by
 `:core:applyCorePatches` (reverted by `clean`). Never commit it into the submodule.
+
+## Rebasing the patch series
+
+When 1b fails, rebase the whole series at once rather than patch by patch: git's three-way merge
+resolves most context drift by itself, and the patches that only drifted come out right too.
+
+```bash
+cd core/src/foss/golang/clash
+git fetch --depth=1 origin tag v<old>        # the shallow submodule needs the old tag as base
+git checkout -B series v<old>
+for p in ../../../../patches/mihomo/*.patch; do
+  git apply --index "$p" && git commit -qm "$(basename "$p")"; done
+git rebase --onto vX.Y.Z v<old>              # --onto: shallow history has no merge base
+# resolve conflicts, `git add`, `git rebase --continue`; then for every patch whose plain
+# `git apply` fails on its rebased parent, regenerate the file from its commit, keeping any
+# text above the first `diff --git` line:
+#   git diff --abbrev=8 <commit>^ <commit>
+git checkout -q --detach vX.Y.Z && git branch -D series
+```
+
+Then repeat 1b on the bare tag. A plain `git apply` per file is what Gradle runs, so a patch that
+only merged with `--3way` must still be regenerated.
+
+A conflict-free series can still fail to build: patches ship their own tests, and an upstream
+signature change (for example `xhttp.NewTransport` gaining a parameter in v1.19.35) breaks those
+test files without any conflict. It surfaces only in `goTestNativeSnapshot`, not in the
+`go list` of step 3, so run the Go tests before calling the bump done.
 
 CI compiles the core with the patched Go toolchain (`.github/scripts` / `.github/patch`, same as
 upstream CMFA) and populates the embedded Root CA bundle before the build; nothing to do locally.
