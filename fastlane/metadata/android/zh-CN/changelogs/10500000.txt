@@ -1,0 +1,1 @@
+新增：设备启动或打开应用时自动连接（设置 > 应用），运营商可通过 X-Auto-Connect 默认开启。空闲的电视上订阅也能按时更新，失败后会重试，定时器错过时连接即更新。运营商可将订阅迁移到新地址（X-Subscription-Url、X-Subscription-Fallback-Url）。X-Network-Stack: auto 现在使用配置中的栈。内核 mihomo 1.19.35。修复：Android 6-9 启动崩溃。
