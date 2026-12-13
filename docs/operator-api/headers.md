@@ -439,6 +439,24 @@ X-Network-Stack: system
 X-Bypass-Preset: ru
 ```
 
+### `X-Subscription-Url` / `X-Subscription-Fallback-Url`
+
+| | |
+|---|---|
+| Type | absolute `https://` URL |
+| Status | **v1** |
+| Needs `X-Branding-Enabled`? | **No**: operator policy, applies unbranded. |
+| Applied to | The profile's subscription URL: move users to a new domain without sending each of them a new link. |
+| `X-Subscription-Url` | The subscription lives here now. On the update that receives it, the client fetches the new URL once; only if that fetch succeeds does it rewrite the profile's URL (the user sees a short notice). If it fails, the update keeps the current result and tries again next time. Keep serving the header from the old address until users have moved. |
+| `X-Subscription-Fallback-Url` | A spare address, remembered from the last successful fetch. When the main address stops answering (network error, HTTP error, HTML/empty response), the client fetches the spare one; if that works, it becomes the profile's URL. Not used for account answers (expired, device limit) or a missing age key. Re-read on every update; a withdrawn header forgets it. |
+| Notes | `https` only; other schemes are ignored. A URL equal to the current one is ignored. The profile keeps its name, settings and user edits; only the address changes. Stored per profile, cleared on profile delete. Both headers together work: move now, with a spare for later. |
+
+**Example (moving to a new domain, keeping a spare one):**
+```
+X-Subscription-Url: https://sub.new-domain.com/api/sub/abc123
+X-Subscription-Fallback-Url: https://sub.spare-domain.net/api/sub/abc123
+```
+
 ### `X-Auto-Connect`
 
 | | |

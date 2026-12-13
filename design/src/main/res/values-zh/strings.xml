@@ -1335,4 +1335,5 @@
     <string name="auto_connect_on_boot_summary">每次设备开机时开启 VPN，即使之前是关闭的。适合电视使用。</string>
     <string name="auto_connect_on_open_title">打开应用时自动连接</string>
     <string name="auto_connect_on_open_summary">启动应用时若 VPN 未开启，则自动开启。</string>
+    <string name="toast_subscription_moved">%1$s：服务商已将订阅迁移至 %2$s</string>
 </resources>

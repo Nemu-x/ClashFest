@@ -13,6 +13,7 @@ import com.github.kr328.clash.service.model.Profile
 import com.github.kr328.clash.service.remote.IFetchObserver
 import com.github.kr328.clash.service.store.ServiceStore
 import com.github.kr328.clash.service.util.FetchHeadersFile
+import com.github.kr328.clash.service.util.SubscriptionUrlMigration
 import com.github.kr328.clash.service.util.GeoUrlSanitizer
 import com.github.kr328.clash.service.util.MihomoConfigDocument
 import com.github.kr328.clash.service.util.RuleApplyService
@@ -38,6 +39,7 @@ import com.github.kr328.clash.common.util.ShareImportSupport
 import com.github.kr328.clash.common.util.SubscriptionOverrides
 import com.github.kr328.clash.common.util.SubscriptionRequestHeaders
 import com.github.kr328.clash.service.util.sendProfileChanged
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -292,6 +294,7 @@ object ProfileProcessor {
                 }
 
                 var cb = callback
+                var movedTo: String? = null
 
                 val userAgentOverride = SubscriptionOverrides.getUserAgent(context, snapshot.uuid)
                 val strictUserAgent = SubscriptionOverrides.isStrictUserAgent(context, snapshot.uuid)
@@ -310,43 +313,91 @@ object ProfileProcessor {
                             Log.w("Report fetch status callback failed", e)
                         }
                     }.await()
-                } else try {
-                    Clash.fetchAndValid(
-                        context.processingDir,
-                        snapshot.source,
-                        true,
-                        ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
-                        SubscriptionRequestHeaders.toNativeFetchJson(context, userAgentOverride),
-                    ) {
+                } else {
+                    // One fetch of [url] into [dir], with the default-User-Agent retry.
+                    suspend fun fetchFrom(dir: File, url: String) {
                         try {
-                            cb?.updateStatus(it)
-                        } catch (e: Exception) {
-                            cb = null
+                            Clash.fetchAndValid(
+                                dir,
+                                url,
+                                true,
+                                ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
+                                SubscriptionRequestHeaders.toNativeFetchJson(context, userAgentOverride),
+                            ) {
+                                try {
+                                    cb?.updateStatus(it)
+                                } catch (e: Exception) {
+                                    cb = null
 
-                            Log.w("Report fetch status callback failed", e)
+                                    Log.w("Report fetch status callback failed", e)
+                                }
+                            }.await()
+                        } catch (e: Exception) {
+                            if (userAgentOverride.isNullOrBlank() || strictUserAgent) {
+                                throw FetchErrorClassifier.clarify(dir, e)
+                            }
+
+                            Log.w("Subscription update failed with custom User-Agent, retrying default core User-Agent", e)
+                            Clash.fetchAndValid(
+                                dir,
+                                url,
+                                true,
+                                ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
+                                SubscriptionRequestHeaders.toNativeFetchJson(context, null),
+                            ) {
+                                try {
+                                    cb?.updateStatus(it)
+                                } catch (e2: Exception) {
+                                    cb = null
+                                    Log.w("Report fetch status callback failed", e2)
+                                }
+                            }.await()
+                            effectiveUserAgentOverride = null
                         }
-                    }.await()
-                } catch (e: Exception) {
-                    if (userAgentOverride.isNullOrBlank() || strictUserAgent) {
-                        throw FetchErrorClassifier.clarify(context.processingDir, e)
                     }
 
-                    Log.w("Subscription update failed with custom User-Agent, retrying default core User-Agent", e)
-                    Clash.fetchAndValid(
-                        context.processingDir,
-                        snapshot.source,
-                        true,
-                        ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
-                        SubscriptionRequestHeaders.toNativeFetchJson(context, null),
-                    ) {
+                    // Operator-driven address change (SubscriptionUrlMigration): a spare address
+                    // when the main one stops answering, and a verified move to a new one.
+                    try {
+                        fetchFrom(context.processingDir, snapshot.source)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        val fallback = serviceStore.subscriptionFallbackUrlFor(snapshot.uuid)
+                            ?.takeIf { !SubscriptionUrlMigration.sameUrl(it, snapshot.source) }
+                        if (fallback == null || !SubscriptionUrlMigration.fallbackWorthy(e)) throw e
+                        Log.w("Subscription ${snapshot.uuid} unreachable, trying the operator's fallback address: ${e.message}")
                         try {
-                            cb?.updateStatus(it)
+                            fetchFrom(context.processingDir, fallback)
                         } catch (e2: Exception) {
-                            cb = null
-                            Log.w("Report fetch status callback failed", e2)
+                            if (e2 is CancellationException) throw e2
+                            Log.w("Fallback address failed too: ${e2.message}")
+                            throw e
                         }
-                    }.await()
-                    effectiveUserAgentOverride = null
+                        movedTo = fallback
+                    }
+
+                    val moveTo = SubscriptionUrlMigration.parse(
+                        FetchHeadersFile.readFrom(context.processingDir)?.get(SubscriptionUrlMigration.HEADER_MOVE)
+                    )?.takeIf { !SubscriptionUrlMigration.sameUrl(it, movedTo ?: snapshot.source) }
+                    if (moveTo != null) {
+                        // Check the new address with a real fetch before switching; on failure keep
+                        // this update's result and try again on the next one.
+                        val probe = File(context.processingDir.parentFile, "${context.processingDir.name}-move")
+                        probe.deleteRecursively()
+                        context.processingDir.copyRecursively(probe, overwrite = true)
+                        try {
+                            fetchFrom(probe, moveTo)
+                            context.processingDir.deleteRecursively()
+                            probe.copyRecursively(context.processingDir, overwrite = true)
+                            movedTo = moveTo
+                            Log.i("Subscription ${snapshot.uuid} moved by the operator to ${SubscriptionUrlMigration.hostOf(moveTo)}")
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            Log.w("Operator's new subscription address does not work yet, keeping the current one: ${e.message}")
+                        } finally {
+                            probe.deleteRecursively()
+                        }
+                    }
                 }
 
                 // Clear any stale warnings from a previous update; set below only
@@ -440,6 +491,18 @@ object ProfileProcessor {
                             context.importedDir.resolve(snapshot.uuid.toString()).deleteRecursively()
                             context.processingDir
                                 .copyRecursively(context.importedDir.resolve(snapshot.uuid.toString()))
+
+                            movedTo?.let { url ->
+                                ImportedDao().queryByUUID(snapshot.uuid)?.let {
+                                    ImportedDao().update(it.copy(source = url))
+                                }
+                                PendingDao().queryByUUID(snapshot.uuid)?.let {
+                                    PendingDao().update(it.copy(source = url))
+                                }
+                                ServiceStore(context).setSubscriptionMovedTo(
+                                    snapshot.uuid, SubscriptionUrlMigration.hostOf(url),
+                                )
+                            }
 
                             context.sendProfileChanged(snapshot.uuid)
                         }
