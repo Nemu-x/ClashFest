@@ -83,7 +83,7 @@ func (t *remoteTun) close() {
 }
 
 //export startTun
-func startTun(fd C.int, stack, gateway, portal, dns C.c_string, callback unsafe.Pointer) (result C.int) {
+func startTun(fd C.int, stack, gateway, portal, dns, congestion C.c_string, callback unsafe.Pointer) (result C.int) {
 	// On panic return a failure code (1), not the success value (0).
 	defer func() {
 		if r := recover(); r != nil {
@@ -104,12 +104,13 @@ func startTun(fd C.int, stack, gateway, portal, dns C.c_string, callback unsafe.
 	g := C.GoString(gateway)
 	p := C.GoString(portal)
 	d := C.GoString(dns)
+	cc := C.GoString(congestion)
 
 	remote := &remoteTun{callback: callback, closed: false, limit: semaphore.NewWeighted(4)}
 
 	app.ApplyTunContext(remote.markSocket, remote.querySocketUid)
 
-	closer, err := tun.Start(f, s, g, p, d)
+	closer, err := tun.Start(f, s, g, p, d, cc)
 	if err != nil {
 		remote.close()
 

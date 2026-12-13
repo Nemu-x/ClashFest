@@ -112,6 +112,13 @@ class ServiceStore(context: Context) {
         defaultValue = "system"
     )
 
+    // TCP congestion control of the mips stack: "auto" follows the subscription's
+    // tun.congestion-controller, or cubic/reno/bbr/bbr3 by hand. See TunCongestionResolver.
+    var tunCongestionControl by store.string(
+        key = "tun_congestion_control",
+        defaultValue = "auto"
+    )
+
     // Stack the running tunnel was opened with (written by TunService at TUN open). The UI compares
     // it with what TunStackResolver resolves now, to tell the user a changed operator header only
     // takes effect after a reconnect.

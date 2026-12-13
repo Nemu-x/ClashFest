@@ -24,6 +24,7 @@ import com.github.kr328.clash.design.util.root
 import com.github.kr328.clash.core.model.RealityMlkemPolicy
 import com.github.kr328.clash.service.model.ProxyHardeningMode
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.TunCongestionResolver
 import com.github.kr328.clash.service.util.TunStackResolver
 import com.github.kr328.clash.service.util.importedDir
 import kotlinx.coroutines.Dispatchers
@@ -228,12 +229,30 @@ class NetworkSettingsDesign(
                 title = R.string.tun_stack_mode,
                 configure = vpnDependencies::add,
             )
+            // Only mihomo's own mips stack has a TCP congestion control; shown while it is the
+            // effective stack. Auto follows the subscription's tun.congestion-controller.
+            val congestionPref = selectableList(
+                value = srvStore::tunCongestionControl,
+                values = arrayOf(TunCongestionResolver.AUTO) + TunCongestionResolver.KNOWN.toTypedArray(),
+                valuesText = arrayOf(
+                    R.string.tun_stack_auto,
+                    R.string.tun_congestion_cubic,
+                    R.string.tun_congestion_reno,
+                    R.string.tun_congestion_bbr,
+                    R.string.tun_congestion_bbr3,
+                ),
+                title = R.string.tun_congestion_control,
+                configure = vpnDependencies::add,
+            )
+            congestionPref.visible = false
+
             // Surface the effective stack so the picker isn't misleading: an operator `X-Network-Stack`
             // header locks the stack over the user's pick ("Set by operator: …"), and Auto resolves to
             // the subscription's declared stack ("Auto: …").
-            launch {
+            suspend fun refreshStack() {
                 val setting = srvStore.tunStackMode
-                val (operatorLock, effective) = withContext(Dispatchers.IO) {
+                val congestionSetting = srvStore.tunCongestionControl
+                val (operatorLock, effective, congestion) = withContext(Dispatchers.IO) {
                     val uuid = srvStore.activeProfile
                     val operator = uuid?.let { srvStore.subscriptionNetworkStackFor(it) }
                     val cfg = uuid?.let {
@@ -241,7 +260,11 @@ class NetworkSettingsDesign(
                             File(context.importedDir.resolve(it.toString()), "config.yaml").readText()
                         }.getOrNull()
                     }
-                    TunStackResolver.operatorLock(operator, cfg) to TunStackResolver.resolve(setting, operator, cfg)
+                    Triple(
+                        TunStackResolver.operatorLock(operator, cfg),
+                        TunStackResolver.resolve(setting, operator, cfg),
+                        TunCongestionResolver.resolve(congestionSetting, cfg),
+                    )
                 }
                 when {
                     operatorLock != null && operatorLock != setting ->
@@ -249,7 +272,18 @@ class NetworkSettingsDesign(
                     setting == TunStackResolver.AUTO ->
                         stackPref.summary = context.getString(R.string.tun_stack_auto_fmt, effective)
                 }
+                congestionPref.visible = effective == "mips"
+                if (congestionSetting == TunCongestionResolver.AUTO) {
+                    congestionPref.summary = context.getString(
+                        R.string.tun_stack_auto_fmt,
+                        congestion.ifEmpty { TunCongestionResolver.KNOWN.first() },
+                    )
+                }
             }
+            // Main: this scope is unconfined, so after the IO read it would touch the views off the UI thread.
+            launch(Dispatchers.Main) { refreshStack() }
+            stackPref.listener = OnChangedListener { launch(Dispatchers.Main) { refreshStack() } }
+            congestionPref.listener = OnChangedListener { launch(Dispatchers.Main) { refreshStack() } }
 
             if (running) {
                 vpn.enabled = false
