@@ -8,6 +8,7 @@ import com.github.kr328.clash.common.util.componentName
 import com.github.kr328.clash.design.AppSettingsDesign
 import com.github.kr328.clash.design.model.Behavior
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.AutoConnectPolicy
 import com.github.kr328.clash.util.ApplicationObserver
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
@@ -71,6 +72,18 @@ class AppSettingsActivity : BaseActivity<AppSettingsDesign>(), Behavior {
                 status,
                 PackageManager.DONT_KILL_APP,
             )
+        }
+
+    override var autoConnectOnBoot: Boolean
+        get() = AutoConnectPolicy.onBoot(ServiceStore(this))
+        set(value) {
+            ServiceStore(this).autoConnectOnBootChoice = value.toString()
+        }
+
+    override var autoConnectOnOpen: Boolean
+        get() = AutoConnectPolicy.onOpen(ServiceStore(this))
+        set(value) {
+            ServiceStore(this).autoConnectOnOpenChoice = value.toString()
         }
 
     private fun onHideIconChange(hide: Boolean) {

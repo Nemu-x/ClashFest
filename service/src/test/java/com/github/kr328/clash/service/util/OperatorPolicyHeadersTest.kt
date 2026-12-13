@@ -51,6 +51,18 @@ class OperatorPolicyHeadersTest {
     }
 
     @Test
+    fun reads_auto_connect() {
+        fun of(v: String) = OperatorPolicyHeaders.policyOf(snapshot("""{"x-auto-connect":"$v"}""")).autoConnect
+        assertEquals("boot,open", of("open, boot"))
+        assertEquals("boot,open", of("always"))
+        assertEquals("boot", of("Boot"))
+        assertEquals("open", of("open"))
+        assertEquals("none", of("none"))
+        assertNull(of("sometimes"))
+        assertNull(OperatorPolicyHeaders.policyOf(snapshot("""{}""")).autoConnect)
+    }
+
+    @Test
     fun auto_stack_is_kept_as_explicit_unlock() {
         assertEquals("auto", OperatorPolicyHeaders.policyOf(snapshot("""{"x-network-stack":"auto"}""")).networkStack)
     }

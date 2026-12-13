@@ -1401,4 +1401,8 @@
     <string name="desync_status_active">%1$s · работает на %2$d маршрутах</string>
     <string name="desync_status_active_needs_vpn">%1$s · работает на %2$d маршрутах · нужен VPN: %3$s</string>
     <string name="desync_status_not_loaded">%1$s · ещё не загружено</string>
+    <string name="auto_connect_on_boot_title">Подключаться при включении устройства</string>
+    <string name="auto_connect_on_boot_summary">Включать VPN при каждой загрузке устройства, даже если до этого он был выключен. Удобно на телевизоре.</string>
+    <string name="auto_connect_on_open_title">Подключаться при открытии приложения</string>
+    <string name="auto_connect_on_open_summary">Включать VPN при запуске приложения, если он выключен.</string>
 </resources>

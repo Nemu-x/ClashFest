@@ -1331,4 +1331,8 @@
     <string name="desync_status_active">%1$s · 已在 %2$d 条路由上生效</string>
     <string name="desync_status_active_needs_vpn">%1$s · 已在 %2$d 条路由上生效 · 需要 VPN：%3$s</string>
     <string name="desync_status_not_loaded">%1$s · 尚未加载</string>
+    <string name="auto_connect_on_boot_title">设备启动时自动连接</string>
+    <string name="auto_connect_on_boot_summary">每次设备开机时开启 VPN，即使之前是关闭的。适合电视使用。</string>
+    <string name="auto_connect_on_open_title">打开应用时自动连接</string>
+    <string name="auto_connect_on_open_summary">启动应用时若 VPN 未开启，则自动开启。</string>
 </resources>

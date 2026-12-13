@@ -1409,4 +1409,8 @@ Password: %4$s</string>
     <string name="desync_status_active">%1$s · active on %2$d routes</string>
     <string name="desync_status_active_needs_vpn">%1$s · active on %2$d routes · needs a VPN: %3$s</string>
     <string name="desync_status_not_loaded">%1$s · not loaded yet</string>
+    <string name="auto_connect_on_boot_title">Connect when the device starts</string>
+    <string name="auto_connect_on_boot_summary">Turn the VPN on every time the device boots, even if it was off before. Handy on a TV.</string>
+    <string name="auto_connect_on_open_title">Connect when the app opens</string>
+    <string name="auto_connect_on_open_summary">Turn the VPN on when you launch the app, if it is off.</string>
 </resources>

@@ -58,6 +58,13 @@ data class SubscriptionMetadata(
      * connect refetches only when the timer missed an update. null = header absent.
      */
     val updateOnConnect: Boolean? = null,
+    /**
+     * Operator default for auto-connect from `X-Auto-Connect`: a comma list of `boot` (connect
+     * when the device starts) and `open` (connect when the app opens), normalised to
+     * `boot,open` / `boot` / `open`, or `none`. Only a default: the user's own switch wins.
+     * null = header absent or unrecognised.
+     */
+    val autoConnect: String? = null,
 ) {
     fun isEmpty(): Boolean =
         supportUrl == null &&
@@ -74,7 +81,8 @@ data class SubscriptionMetadata(
             networkStack == null &&
             bypassPreset == null &&
             desyncPolicy == null &&
-            updateOnConnect == null
+            updateOnConnect == null &&
+            autoConnect == null
 }
 
 object SubscriptionMetadataFetcher {
@@ -228,6 +236,7 @@ object SubscriptionMetadataFetcher {
         val desyncPolicy = parseDesyncPolicy(header("X-Desync", "x-desync"))
         val updateOnConnect = header("X-Update-On-Connect", "x-update-on-connect")
             ?.trim()?.lowercase()?.let { it == "always" || parseBooleanHeader(it) == true }
+        val autoConnect = parseAutoConnect(header("X-Auto-Connect", "x-auto-connect"))
         val hwidActive = parseBooleanHeader(header("x-hwid-active", "X-HWID-ACTIVE"))
         val hwidNotSupported = parseBooleanHeader(header("x-hwid-not-supported", "X-HWID-NOT-SUPPORTED"))
         val hwidMaxDevicesReached = parseBooleanHeader(
@@ -251,7 +260,24 @@ object SubscriptionMetadataFetcher {
             bypassPreset = bypassPreset,
             desyncPolicy = desyncPolicy,
             updateOnConnect = updateOnConnect,
+            autoConnect = autoConnect,
         )
+    }
+
+    /** `X-Auto-Connect` → `boot,open` / `boot` / `open` / `none`, null when absent or unrecognised. */
+    private fun parseAutoConnect(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val tokens = raw.lowercase().split(',', ';', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.any { it == "none" || it == "off" || it == "false" || it == "0" || it == "no" }) return "none"
+        val all = tokens.any { it == "always" || it == "both" || it == "true" || it == "1" || it == "yes" || it == "on" }
+        val boot = all || "boot" in tokens
+        val open = all || "open" in tokens
+        return when {
+            boot && open -> "boot,open"
+            boot -> "boot"
+            open -> "open"
+            else -> null
+        }
     }
 
     /** `X-Desync` value → `allow` / `on` / `deny`, null when absent or unrecognised. */
