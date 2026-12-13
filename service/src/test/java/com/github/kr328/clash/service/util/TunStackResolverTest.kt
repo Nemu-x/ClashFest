@@ -49,10 +49,25 @@ class TunStackResolverTest {
         assertEquals("system", resolve(auto, operator = "system", config = "tun:\n  stack: gvisor\n"))
     }
 
-    @Test fun operatorAuto_doesNotLock_defersToSettingOrSubscription() {
+    @Test fun operatorAuto_withoutDeclaredStack_defersToSetting() {
         assertEquals("gvisor", resolve("gvisor", operator = "auto"))
-        assertEquals("mixed", resolve(auto, operator = "auto", config = "tun:\n  stack: mixed\n"))
+        assertEquals("gvisor", resolve("gvisor", operator = "auto", config = "proxies: []\n"))
         assertEquals("system", resolve(auto, operator = "auto", config = null))
+    }
+
+    @Test fun operatorAuto_usesTheConfigStack_overTheAppSetting() {
+        // Fresh install: the app setting is "system", yet the operator asked for its config's stack.
+        assertEquals("mixed", resolve("system", operator = "auto", config = "tun:\n  stack: mixed\n"))
+        assertEquals("gvisor", resolve("mips", operator = "AUTO", config = "tun:\n  stack: gVisor\n"))
+        assertEquals("mixed", resolve(auto, operator = "auto", config = "tun:\n  stack: mixed\n"))
+    }
+
+    @Test fun operatorLock_reportsWhatTheHeaderForces() {
+        assertEquals("gvisor", TunStackResolver.operatorLock("gvisor", null))
+        assertEquals("mixed", TunStackResolver.operatorLock("auto", "tun:\n  stack: mixed\n"))
+        assertEquals(null, TunStackResolver.operatorLock("auto", "proxies: []\n"))
+        assertEquals(null, TunStackResolver.operatorLock(null, "tun:\n  stack: mixed\n"))
+        assertEquals(null, TunStackResolver.operatorLock("lwip2", null))
     }
 
     @Test fun default_isSystem() {

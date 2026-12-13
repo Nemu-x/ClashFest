@@ -35,8 +35,9 @@ data class SubscriptionMetadata(
     /**
      * Operator-forced TUN network stack, parsed from `X-Network-Stack`. One of
      * `system` / `gvisor` / `mixed` locks the client to that stack (operator policy, wins over the
-     * user's manual setting — see TunStackResolver); `auto` means "don't lock, defer to the user /
-     * the system default". null = header absent. An unrecognised value maps to null.
+     * user's manual setting — see TunStackResolver); `auto` means "use the stack the subscription's
+     * config declares", deferring to the user / the system default when it declares none.
+     * null = header absent. An unrecognised value maps to null.
      */
     val networkStack: String? = null,
     /**

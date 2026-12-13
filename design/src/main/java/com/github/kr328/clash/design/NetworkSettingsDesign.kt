@@ -241,10 +241,10 @@ class NetworkSettingsDesign(
                             File(context.importedDir.resolve(it.toString()), "config.yaml").readText()
                         }.getOrNull()
                     }
-                    operator?.trim()?.lowercase() to TunStackResolver.resolve(setting, operator, cfg)
+                    TunStackResolver.operatorLock(operator, cfg) to TunStackResolver.resolve(setting, operator, cfg)
                 }
                 when {
-                    operatorLock in setOf("system", "gvisor", "mixed", "mips") && operatorLock != setting ->
+                    operatorLock != null && operatorLock != setting ->
                         stackPref.summary = context.getString(R.string.tun_stack_operator_fmt, effective)
                     setting == TunStackResolver.AUTO ->
                         stackPref.summary = context.getString(R.string.tun_stack_auto_fmt, effective)
