@@ -43,6 +43,14 @@ class OperatorPolicyHeadersTest {
     }
 
     @Test
+    fun reads_update_on_connect() {
+        assertTrue(OperatorPolicyHeaders.policyOf(snapshot("""{"x-update-on-connect":"Always"}""")).updateOnConnect)
+        assertTrue(OperatorPolicyHeaders.policyOf(snapshot("""{"x-update-on-connect":"true"}""")).updateOnConnect)
+        assertFalse(OperatorPolicyHeaders.policyOf(snapshot("""{"x-update-on-connect":"overdue"}""")).updateOnConnect)
+        assertFalse(OperatorPolicyHeaders.policyOf(snapshot("""{}""")).updateOnConnect)
+    }
+
+    @Test
     fun auto_stack_is_kept_as_explicit_unlock() {
         assertEquals("auto", OperatorPolicyHeaders.policyOf(snapshot("""{"x-network-stack":"auto"}""")).networkStack)
     }

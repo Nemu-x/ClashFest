@@ -5,6 +5,7 @@ import com.github.kr328.clash.common.constants.Intents
 import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.TunnelState
+import com.github.kr328.clash.service.ProfileReceiver
 import com.github.kr328.clash.service.StatusProvider
 import com.github.kr328.clash.service.data.ImportedDao
 import com.github.kr328.clash.service.data.SelectionDao
@@ -162,6 +163,10 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                     StatusProvider.currentProfile = active.name
 
                     service.sendProfileLoaded(current)
+                    // First load of this tunnel run = the user (or autostart) just connected.
+                    if (loaded == null) {
+                        ProfileReceiver.updateOnConnect(service, active)
+                    }
                     loaded = current
 
                     Log.d("Active profile loaded")

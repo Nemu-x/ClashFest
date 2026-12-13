@@ -101,11 +101,18 @@ class ProfileWorker : BaseService() {
             processing(imported.name) {
                 ProfileProcessor.update(this, imported.uuid, null)
             }
+            // Quota, expiry, brand and operator policies from the new response headers: until now
+            // only a manual update refreshed them, so a device left on the timer kept stale ones.
+            if (imported.source.startsWith("https://", true)) {
+                SubscriptionHeaderSync(this).updateFlow(imported)
+            }
 
             completed(imported.uuid)
 
             ProfileReceiver.scheduleNext(this, imported)
         } catch (e: Exception) {
+            ProfileReceiver.scheduleRetry(this, imported)
+
             failed(imported.uuid, imported.name, e)
         }
     }

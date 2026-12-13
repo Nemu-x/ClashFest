@@ -53,6 +53,11 @@ data class SubscriptionMetadata(
      * hidden). null = header absent, which behaves as `allow`. An unrecognised value maps to null.
      */
     val desyncPolicy: String? = null,
+    /**
+     * `X-Update-On-Connect: always` — refetch the subscription on every connect. Without it a
+     * connect refetches only when the timer missed an update. null = header absent.
+     */
+    val updateOnConnect: Boolean? = null,
 ) {
     fun isEmpty(): Boolean =
         supportUrl == null &&
@@ -68,7 +73,8 @@ data class SubscriptionMetadata(
             hwidLimit == null &&
             networkStack == null &&
             bypassPreset == null &&
-            desyncPolicy == null
+            desyncPolicy == null &&
+            updateOnConnect == null
 }
 
 object SubscriptionMetadataFetcher {
@@ -220,6 +226,8 @@ object SubscriptionMetadataFetcher {
             ),
         )
         val desyncPolicy = parseDesyncPolicy(header("X-Desync", "x-desync"))
+        val updateOnConnect = header("X-Update-On-Connect", "x-update-on-connect")
+            ?.trim()?.lowercase()?.let { it == "always" || parseBooleanHeader(it) == true }
         val hwidActive = parseBooleanHeader(header("x-hwid-active", "X-HWID-ACTIVE"))
         val hwidNotSupported = parseBooleanHeader(header("x-hwid-not-supported", "X-HWID-NOT-SUPPORTED"))
         val hwidMaxDevicesReached = parseBooleanHeader(
@@ -242,6 +250,7 @@ object SubscriptionMetadataFetcher {
             networkStack = networkStack,
             bypassPreset = bypassPreset,
             desyncPolicy = desyncPolicy,
+            updateOnConnect = updateOnConnect,
         )
     }
 

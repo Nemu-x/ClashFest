@@ -21,6 +21,7 @@ var allowlist = map[string]struct{}{
 	"x-network-stack": {}, "network-stack": {}, "x-networkstack": {}, "x-networkstack-enabled": {},
 	"x-bypass-preset": {}, "bypass-preset": {}, "bypass_preset": {},
 	"x-desync": {},
+	"x-update-on-connect": {},
 	"x-branding-enabled": {},
 	"x-brand-name":       {}, "x-brand-tagline": {}, "x-brand-logo-url": {}, "x-brand-logo-light-url": {},
 	"x-brand-accent-color": {}, "x-brand-website-url": {}, "x-brand-support-url": {},

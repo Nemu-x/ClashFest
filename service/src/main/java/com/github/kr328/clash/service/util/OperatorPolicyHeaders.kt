@@ -8,7 +8,8 @@ import java.util.UUID
 /**
  * Operator policy headers that travel per subscription: `X-Network-Stack` (TUN stack lock),
  * `share-links` (share-link lock), `X-Bypass-Preset` (bypass preset recommendation) and
- * `X-Desync` (desync on top of the subscription, see [DesyncOverlayPolicy]).
+ * `X-Desync` (desync on top of the subscription, see [DesyncOverlayPolicy]) and
+ * `X-Update-On-Connect` (refetch on every connect, see [ProfileReceiver.updateOnConnect]).
  *
  * They used to be stored only by the UI's metadata sync, which is throttled to once per ~6 hours
  * and only ever *set* a value: a changed header took hours to land, and a header the operator
@@ -23,6 +24,7 @@ object OperatorPolicyHeaders {
         val shareLinksLocked: Boolean,
         val bypassPreset: String?,
         val desync: String?,
+        val updateOnConnect: Boolean,
     )
 
     fun policyOf(headers: FetchHeadersFile): Policy {
@@ -32,6 +34,7 @@ object OperatorPolicyHeaders {
             shareLinksLocked = meta.shareLinksDisable == true,
             bypassPreset = meta.bypassPreset?.takeUnless { it == "none" },
             desync = meta.desyncPolicy,
+            updateOnConnect = meta.updateOnConnect == true,
         )
     }
 
@@ -42,5 +45,6 @@ object OperatorPolicyHeaders {
         store.setSubscriptionShareLinksLockedFor(uuid, policy.shareLinksLocked)
         store.setSubscriptionBypassPresetFor(uuid, policy.bypassPreset)
         store.setSubscriptionDesyncPolicyFor(uuid, policy.desync)
+        store.setSubscriptionUpdateOnConnectFor(uuid, policy.updateOnConnect)
     }
 }

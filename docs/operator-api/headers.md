@@ -376,6 +376,23 @@ X-Brand-Proxy-Group-Layout: dropdown
 | Type | integer (hours) |
 | Status | **v1** (already parsed) |
 | Applied to | Auto-update interval, coerced to ≥15 min |
+| Notes | The timer works in Doze. A failed automatic update is retried after 30 minutes (or the interval, if shorter). When the timer still missed an update (the interval has passed since the last fetch), the next connect refetches the subscription in the background. |
+
+### `X-Update-On-Connect`
+
+| | |
+|---|---|
+| Type | `always` (also `true` / `1` / `yes` / `on`) |
+| Status | **v1** |
+| Needs `X-Branding-Enabled`? | **No**: operator policy, applies unbranded. |
+| Applied to | Refetch the subscription on **every** connect, in the background after the tunnel is up; the connect is not delayed. |
+| Default | Header absent: a connect refetches only when the timer missed an update. |
+| Notes | Every connect is a request to your panel; prefer a short `profile-update-interval` when that is enough. Re-read on every update; a withdrawn header returns to the default. Stored per profile, cleared on profile delete. |
+
+**Example:**
+```
+X-Update-On-Connect: always
+```
 
 ### `share-links` (existing)
 

@@ -30,6 +30,9 @@ internal class SubscriptionHeaderSync(private val context: Context) {
             // gave us.
             val headers = FetchHeadersFile.readFrom(context.importedDir.resolve(old.uuid.toString()))
                 ?: return
+            // The caller's snapshot predates the update; the update itself may have changed the
+            // row (the subscription URL), so build on what is stored now.
+            val current = ImportedDao().queryByUUID(old.uuid) ?: return
 
             // Operator brand parses independently of subscription-userinfo —
             // panels that don't carry quota (free tiers, custom auth flows)
@@ -60,30 +63,23 @@ internal class SubscriptionHeaderSync(private val context: Context) {
             // present, but its absence must not skip the rename. (E-16)
             val usage = SubscriptionUsage.parse(headers.get("subscription-userinfo"))
             val renamed = deriveTitleFromHeaders(headers)
-            val effectiveName = if (looksLikeGeneratedTokenName(old.name) && !renamed.isNullOrBlank()) {
+            val effectiveName = if (looksLikeGeneratedTokenName(current.name) && !renamed.isNullOrBlank()) {
                 renamed
             } else {
-                old.name
+                current.name
             }
 
             // Keep the previous quota/expiry when the panel didn't send subscription-userinfo
             // this time, instead of zeroing them.
-            val new = Imported(
-                old.uuid,
-                effectiveName,
-                old.type,
-                old.source,
-                old.interval,
-                usage?.upload ?: old.upload,
-                usage?.download ?: old.download,
-                usage?.total ?: old.total,
-                usage?.expireAt?.times(1000L) ?: old.expire,
-                old.createdAt,
-                old.profileOrder,
-                ageSecretKey = old.ageSecretKey,
+            val new = current.copy(
+                name = effectiveName,
+                upload = usage?.upload ?: current.upload,
+                download = usage?.download ?: current.download,
+                total = usage?.total ?: current.total,
+                expire = usage?.expireAt?.times(1000L) ?: current.expire,
             )
 
-            if (new != old) {
+            if (new != current) {
                 ImportedDao().update(new)
                 PendingDao().remove(new.uuid)
                 context.sendProfileChanged(new.uuid)
