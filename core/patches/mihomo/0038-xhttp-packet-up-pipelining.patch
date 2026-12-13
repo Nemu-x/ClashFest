@@ -1,5 +1,5 @@
 diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
-index d34f64ce..d0285242 100644
+index af61662e..a613a37c 100644
 --- a/transport/xhttp/client.go
 +++ b/transport/xhttp/client.go
 @@ -38,9 +38,36 @@ type DialQUICFunc func(ctx context.Context, cfg *quic.Config) (*quic.Conn, error
@@ -268,7 +268,7 @@ index d34f64ce..d0285242 100644
 +	}
 +}
 +
- func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFunc, alpn []string, keepAlivePeriod time.Duration) http.RoundTripper {
+ func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFunc, alpn []string, keepAlivePeriod time.Duration, h2MaxReceiveBufferPerStream int) http.RoundTripper {
  	if len(alpn) == 1 && alpn[0] == "h3" { // `alpn: [h3]` means using h3 mode
  		if keepAlivePeriod == 0 {
 @@ -187,12 +340,12 @@ func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFun
@@ -286,7 +286,7 @@ index d34f64ce..d0285242 100644
  	}
  	if keepAlivePeriod == 0 {
  		keepAlivePeriod = ChromeH2KeepAlivePeriod
-@@ -592,18 +745,7 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
+@@ -593,18 +746,7 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
  		Path:   downloadCfg.NormalizedPath(),
  	}
  
@@ -308,7 +308,7 @@ index d34f64ce..d0285242 100644
  	// Async download: avoid blocking on CDN response header buffering
 diff --git a/transport/xhttp/packet_up_pipelining_test.go b/transport/xhttp/packet_up_pipelining_test.go
 new file mode 100644
-index 00000000..a4a23d92
+index 00000000..1433a9f4
 --- /dev/null
 +++ b/transport/xhttp/packet_up_pipelining_test.go
 @@ -0,0 +1,606 @@
@@ -522,7 +522,7 @@ index 00000000..a4a23d92
 +			return d.DialContext(ctx, "tcp", addr)
 +		},
 +		func(ctx context.Context, conn net.Conn, isH2 bool) (net.Conn, error) { return conn, nil },
-+		nil, alpn, 0)
++		nil, alpn, 0, 0)
 +	return newPacketUpWriter(context.Background(), cfg, maxEachPostBytes, interval, "test-session", transport)
 +}
 +
@@ -891,7 +891,7 @@ index 00000000..a4a23d92
 +				return d.DialContext(ctx, "tcp", addr)
 +			},
 +			func(ctx context.Context, conn net.Conn, isH2 bool) (net.Conn, error) { return conn, nil },
-+			nil, nil, 0)
++			nil, nil, 0, 0)
 +	}, nil, false)
 +	require.NoError(t, err)
 +	defer client.Close()
