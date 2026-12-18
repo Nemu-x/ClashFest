@@ -154,12 +154,6 @@ class ProxyGroupsYamlPreviewTest {
         assertEquals(listOf("node-a", "node-b", "node-c"), rows["All"]?.members)
         // "Mixed" gets declared first, then universe.
         assertEquals(listOf("manual-x", "node-a", "node-b", "node-c"), rows["Mixed"]?.members)
-        // staticProxies must reflect ONLY the YAML `proxies:` list, never the
-        // include-all-* expansion. The 1-hop pill-bar heuristic relies on this
-        // to tell a kaso-style dispatch shell from a normal group whose member
-        // list happens to be all leaves due to dynamic expansion.
-        assertEquals(emptyList<String>(), rows["All"]?.staticProxies)
-        assertEquals(listOf("manual-x"), rows["Mixed"]?.staticProxies)
     }
 
     @Test
@@ -268,7 +262,7 @@ class ProxyGroupsYamlPreviewTest {
         assertTrue(rows.values.sumOf { it.members.size } <= PreviewResourceLimits.MAX_TOTAL_MEMBERS)
         assertTrue(
             rows.entries.sumOf { (name, row) ->
-                name.length + row.members.sumOf(String::length) + row.staticProxies.sumOf(String::length)
+                name.length + row.members.sumOf(String::length)
             } <= PreviewResourceLimits.MAX_OUTPUT_CHARS,
         )
     }

@@ -272,12 +272,9 @@ class ProfileManager(private val context: Context) : IProfileManager,
                 // silently collapsed a group to its declared proxies:; use:-backed groups resolved to
                 // nothing), so it stays only as a fallback for YAML the engine refuses to parse.
                 //
-                // includeHidden = true in both paths: when the live engine path serves the UI, the
-                // picker pills walk every group (visible + hidden) via
-                // Clash.queryAllProxyGroupNamesIncludingHidden, so the offline preview must match that
-                // universe — otherwise hidden auto subgroups have no rows during the warmup race and
-                // the expanded carriage flashes empty until proxyDetails arrives.
-                snapshots.engineProxyGroupsPreview(uuid, file, snapshot)
+                // includeHidden = true in both paths: the picker does not list hidden groups, but
+                // needs their rows to resolve what a group that references them is routed through.
+                snapshots.engineProxyGroupsPreview(uuid, file)
                     ?: ProxyGroupsYamlPreview.parseProxyGroupsPreview(
                         snapshot,
                         file.parentFile,

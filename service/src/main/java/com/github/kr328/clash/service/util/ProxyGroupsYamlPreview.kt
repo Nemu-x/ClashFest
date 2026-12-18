@@ -286,19 +286,15 @@ object ProxyGroupsYamlPreview {
                 ) break
                 members.add(member)
             }
-            val staticProxies = fromProxies.asSequence()
-                .take(PreviewResourceLimits.MAX_MEMBERS_PER_GROUP)
-                .filter { outputBudget.accept(it) }
-                .toList()
             when {
                 members.isNotEmpty() -> {
-                    out[name] = ProxyGroupPreviewRow(type, members, hidden, staticProxies)
+                    out[name] = ProxyGroupPreviewRow(type, members, hidden)
                     totalMembers += members.size
                 }
                 dynamicPreviewUnavailable ->
-                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden, staticProxies)
+                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden)
                 useList.isNotEmpty() ->
-                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden, staticProxies)
+                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden)
                 else -> Unit
             }
             if (totalMembers >= PreviewResourceLimits.MAX_TOTAL_MEMBERS) break
