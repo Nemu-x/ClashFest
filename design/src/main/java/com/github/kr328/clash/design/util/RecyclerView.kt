@@ -50,13 +50,21 @@ suspend fun <H : RecyclerView.ViewHolder, T> RecyclerView.Adapter<H>.patchDataSe
     detectMove: Boolean = false,
     id: (T) -> Any? = { it }
 ) {
-    val result = withContext(Dispatchers.Default) {
-        property.get().diffWith(newDataset, detectMove, id)
-    }
-
     withContext(Dispatchers.Main) {
-        property.set(newDataset)
-        result.dispatchUpdatesTo(this@patchDataSet)
+        while (true) {
+            val current = property.get()
+            val result = withContext(Dispatchers.Default) {
+                current.diffWith(newDataset, detectMove, id)
+            }
+
+            // The list can be replaced while the diff is computed (another patch, a re-sort, a
+            // drag). Updates diffed against the old one would leave rows showing other items.
+            if (property.get() !== current) continue
+
+            property.set(newDataset)
+            result.dispatchUpdatesTo(this@patchDataSet)
+            break
+        }
     }
 }
 

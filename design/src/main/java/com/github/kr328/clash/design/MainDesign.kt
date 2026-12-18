@@ -35,6 +35,8 @@ import com.github.kr328.clash.service.model.ProxyGroupPreviewRow
 import com.github.kr328.clash.service.model.ProxyTransportInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -433,7 +435,10 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         }
     }
 
-    suspend fun patchProfiles(profiles: List<Profile>) {
+    /** In call order: overlapping refreshes must not let an older list land last. */
+    private val patchProfilesLock = Mutex()
+
+    suspend fun patchProfiles(profiles: List<Profile>) = patchProfilesLock.withLock {
         withContext(Dispatchers.Main) {
             binding.hasProfiles = profiles.isNotEmpty()
             if (profiles.isNotEmpty() && context.isTelevision()) {
