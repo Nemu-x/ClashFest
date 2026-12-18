@@ -40,9 +40,10 @@ Tests that ship inside a patch run with the Go test task (`:core:goTestNativeSna
 `go mod download github.com/stretchr/testify` in `core/src/main/golang` restores them. Engine-oracle tests for
 the config surface a patch adds live in `cfa/native/snapshot` (`core_patch_oracle_test.go`).
 
-Optional capabilities a patch adds are advertised to Kotlin through `Clash.coreFeatures()`
-(`cfa/native/features`). Each entry there imports the package that implements it, so building
-without the patch fails instead of advertising a feature that is not compiled in.
+The subscription User-Agent names the Citrus release whose client options the series covers
+(`citrus/v1.0.0-beta.4`): `CitrusCompat` in `cfa/native/features`, which Gradle also
+hands to Kotlin as `BuildConfig.CITRUS_COMPAT`. The package references the code of the patches behind the claim, so
+building without one of them fails instead of advertising what is not compiled in.
 
 ## Rules for a patch
 
@@ -137,9 +138,9 @@ under any key spelling the decoder accepts) into REJECT and drops `xdrive-config
 Strict and Compat, so a node from the subscription itself shows up as disabled rather than as a
 proxy that fails on every dial.
 
-Delete when mihomo ships XDrive itself, or when ClashFest stops advertising `xdrive` in
-`coreFeatures` (the bridge's `cfa/native/features` imports this package, so dropping the patch
-breaks the build until the feature is removed there too).
+Delete when mihomo ships XDrive itself, or when ClashFest stops covering Citrus
+(the bridge's `cfa/native/features` imports this package, so dropping the patch breaks the build
+until the reference is removed there too).
 
 ### 0004 REALITY: per-proxy client version
 
@@ -185,8 +186,8 @@ both dialers (`ChainUserLayerGateTest` + the Go fixture oracle). The user sees o
 "update engine warning" flag, not which edit was dropped.
 
 Upstream: mihomo removed `relay` groups in favour of `dialer-proxy`; nothing equivalent exists.
-Delete when mihomo ships a chain group, or when ClashFest stops advertising `chain` in
-`coreFeatures` (`cfa/native/features` references `outboundgroup.Chain`).
+Delete when mihomo ships a chain group, or when ClashFest stops covering Citrus
+(`cfa/native/features` references `outboundgroup.Chain`).
 
 ### 0006 REALITY: mldsa65-verify
 
@@ -203,7 +204,7 @@ module, `github.com/metacubex/mldsa` v0.1.1 (pure Go, BSD, ~2.1k lines, a backpo
 `go.sum` of both `cfa` and `foss`. The submodule's own `go.mod` is not patched: the `replace` makes the
 main modules' requirement the one that counts. `component/tls/reality_mldsa65_test.go` checks the
 key and signature against circl's vectors (what Xray uses) and the certificate check with and without
-the key. Advertised as `mldsa65` in `coreFeatures`.
+the key. Referenced in `cfa/native/features`.
 
 Upstream: mihomo has no ML-DSA verification for REALITY. Delete when it does.
 
@@ -217,7 +218,7 @@ written for v1.8.8). Since mihomo v1.19.34 (utls v1.9.0-alpha.1) `hellofirefox_1
 `hellosafari_26_3` map to the real Firefox 148 and Safari 26.3 parrots; before, they fell back to
 Firefox 120 and Safari 16.0. Aliases only, no utls fork. The
 table lives in `component/tls/utls_xray_names.go` and never shadows a mihomo name. No
-`coreFeatures` token: there is no exported symbol to tie it to, and vanilla accepts the config.
+reference in `cfa/native/features`: there is no exported symbol to tie it to, and vanilla accepts the config.
 
 Upstream: none. Delete when mihomo accepts Xray's names.
 
@@ -317,8 +318,8 @@ in `goTestNativeSnapshot`. Status for the app comes through the bridge instead (
 `desync` object of its JSON are Citrus' `type: desync` (getmikan/Citrus#172), plus SlothClash's
 `dns-fallback`, `reject-quic` and `udp.stable-binding`. What a device can do is decided by the library
 at config validation: an option the platform lacks fails the proxy instead of falling back to plain
-DIRECT. Kotlin decodes the adapter type as `Proxy.Type.Desync`; the feature token is `desync`
-(`cfa/native/features` references `outbound.NewDesync` and `C.Desync`).
+DIRECT. Kotlin decodes the adapter type as `Proxy.Type.Desync`;
+`cfa/native/features` references `outbound.NewDesync` and `C.Desync`.
 
 **Library version.** The patches and `core/src/main/golang/go.mod` pin desync `v0.2.1` (commit
 673cbef, Nemu-x/desync#11). It carries the `presets` catalog the bridge serves (v0.2.0) and the Android fix: apps may
@@ -348,7 +349,7 @@ docs/core-update.md (step 3), which also update `core/src/foss/golang/go.mod` / 
 
 Upstream: none; mihomo has no desync outbound. Delete 0015-0020 when ClashFest generates only
 `type: desync` and SlothClash drops the named `direct.desync` outbounds; delete 0021 when mihomo
-carries an equivalent outbound (the bridge and `coreFeatures` then need the matching change).
+carries an equivalent outbound (the bridge and `cfa/native/features` then need the matching change).
 
 ### 0022 Desync: loop test under CMFA
 
@@ -438,8 +439,8 @@ as an alias of mihomo's Chrome 133.
 **`chrome` stays Chrome 133** (mihomo's meaning). Citrus and Veles map `chrome` to Chrome 155; in
 ClashFest the non-vanilla hello is sent only when the config names it, no layer of ours owns
 `chrome`, and a `chrome` node therefore behaves exactly as on a stock core. A panel that wants Chrome
-155 sends `chrome155`; the core advertises the name as the `chrome155` token in `coreFeatures`
-(subscription User-Agent), tied to `tlsC.HelloChrome155`. Revisit when mihomo moves `chrome` itself.
+155 sends `chrome155` to clients that name Citrus v1.0.0-beta.3 or newer in the User-Agent
+(`cfa/native/features` references `tlsC.HelloChrome155`). Revisit when mihomo moves `chrome` itself.
 
 utls cannot build a hello for an ID it does not know, so every uTLS client must be created through
 `tlsC.UClient`: the patch routes REALITY (`GetRealityConn`) and JLS (`transport/jls`, the only direct
@@ -975,13 +976,18 @@ case that is rejected or has an ignored key not listed as `harmless`, and on an 
 2. Copy changed client-side sections and newly documented client options into the fixtures, keeping
    the header format (commit, path and lines, ClashFest changes); new commented-out options get a
    `citrus-*.yaml` of their own. Never copy listeners, users or controller material.
-3. Bump `citrus` in `manifest.json`, run the test, and give every new or changed case an outcome. A gap
+3. Bump `citrus` in `manifest.json` and, for a release, `CitrusCompat` in `cfa/native/features`
+   (the User-Agent token), run the test, and give every new or changed case an outcome. A gap
    is ported as a small patch of its own only within the rules above; otherwise it is `deferred:`
    with the reason and size, or `unsupported:` when the owner decided against it.
 
-### Outcomes at Citrus b0f91a16 (v1.0.0-beta.3)
+### Outcomes at Citrus 648e4eb7 (v1.0.0-beta.4)
 
-163 cases: 156 `accept`, 4 `unsupported`, 3 `deferred` (with mihomo v1.19.34). Every `accept` holds with the series up to 0039.
+The only client option beta.4 adds is `fragment-opts` on VLESS, Trojan and AnyTLS, with the keys and
+meaning of core patch 0033 (`site-fragment`); the rest of its changes is server-side. The fixtures
+that did not change keep the beta.3 commit b0f91a16 in their headers.
+
+164 cases: 157 `accept`, 4 `unsupported`, 3 `deferred` (with mihomo v1.19.34). Every `accept` holds with the series up to 0039.
 Every fixture header names the tag commit b0f91a16; the examples there are the same as at the release
 candidate 22da58f1 the suite was first synced to (same counts). `config-tun` now carries the TUN
 `dns-mode` and Windows forwarding comments of that version (comments only, no new key).
@@ -1011,6 +1017,7 @@ Citrus `test/interop` `TestMihomoClientCitrusServer` against the v1.0.0-beta.3 r
 | `citrus-sniffer-skip-threshold` | accept | 0013 |
 | `citrus-dns-serve-expired` | accept | 0014 |
 | `citrus-desync`, `site-desync` | accept | 0021; checked on Windows and Linux (`split-wait: sent` is unsupported on macOS) |
+| `site-fragment` | accept | 0033; Citrus refuses `packets: 1-3` and `fragment-opts` without TLS, ClashFest takes both. ClashFest drops a bad block with a warning, so the probe cannot see the keys being read; the patch's own `parser_fragment_test.go` checks that |
 | `citrus-xdrive-template` | accept | 0003; Citrus #168 refuses `template` / `local` in http proxy-providers, ClashFest refuses only `local`, at dial time on Android |
 | `citrus-ws-early-data`, `citrus-xhttp-uplink-get` | accept | vanilla reads these keys |
 | `citrus-ssh-host-key` | accept | `skip-host-key-check` ignored, harmless: vanilla never checks or warns without `host-key` |

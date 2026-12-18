@@ -1,5 +1,5 @@
 {
-  "citrus": "b0f91a16",
+  "citrus": "648e4eb7",
   "fixtures": [
     {
       "file": "config-general.yaml",
@@ -861,6 +861,15 @@
             "proxies[0].tlsrec"
           ],
           "note": "core patch 0021"
+        }
+      }
+    },
+    {
+      "file": "site-fragment.yaml",
+      "cases": {
+        "": {
+          "outcome": "accept",
+          "note": "core patch 0033; a bad block is dropped with a warning instead of failing the config, so the probe cannot see the keys being read: adapter/parser_fragment_test.go of the patch does"
         }
       }
     }

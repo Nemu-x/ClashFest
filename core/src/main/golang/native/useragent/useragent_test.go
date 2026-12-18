@@ -5,76 +5,46 @@ import (
 	"testing"
 )
 
-func TestBuildWithCoreVersion(t *testing.T) {
-	got := Build("1.1.1.Alpha", "1.19.32")
-	want := "mihomo/1.19.32 ClashFest/1.1.1"
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
+const testCitrus = "v1.0.0-beta.4"
 
-func TestBuildWithoutCoreVersionSendsBareMihomoToken(t *testing.T) {
-	got := Build("1.1.1.Alpha.debug", "")
-	want := "mihomo ClashFest/1.1.1"
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-// The panel-side format pickers this UA has to satisfy.
-var (
-	marzbanClashMeta = regexp.MustCompile(`^([Cc]lash-verge|[Cc]lash[-.]?[Mm]eta|[Ff][Ll][Cc]lash|[Mm]ihomo)`)
-	marzbanLegacy    = regexp.MustCompile(`^([Cc]lash|[Ss]tash)`)
-	mikanCore        = regexp.MustCompile(`(mihomo|clash[.-]?meta)/v?(\d+\.\d+\.\d+)`)
-)
-
-func TestBuildMatchesPanelFormatPickers(t *testing.T) {
-	for _, ua := range []string{Build("1.1.1", "1.19.32"), Build("1.1.1.Alpha", "")} {
-		if !marzbanClashMeta.MatchString(ua) {
-			t.Errorf("%q must select the clash-meta format on Marzban/Remnawave", ua)
-		}
-		if marzbanLegacy.MatchString(ua) {
-			t.Errorf("%q must not fall into the legacy clash branch", ua)
-		}
-	}
-	if m := mikanCore.FindStringSubmatch(Build("1.1.1", "1.19.32")); m == nil || m[2] != "1.19.32" {
-		t.Errorf("mikan must read the core version from %q", Build("1.1.1", "1.19.32"))
-	}
-	if mikanCore.MatchString(Build("1.1.1", "")) {
-		t.Errorf("no core version known: mikan must not see one in %q", Build("1.1.1", ""))
-	}
-}
-
-func TestBuildWithFeatures(t *testing.T) {
-	cases := []struct {
-		features []string
-		want     string
-	}{
-		{nil, "mihomo/1.19.32 ClashFest/1.3.0"},
-		{[]string{}, "mihomo/1.19.32 ClashFest/1.3.0"},
-		{[]string{"", " "}, "mihomo/1.19.32 ClashFest/1.3.0"},
-		{[]string{"xdrive"}, "mihomo/1.19.32 ClashFest/1.3.0 (xdrive)"},
-		{[]string{"xdrive", " foo "}, "mihomo/1.19.32 ClashFest/1.3.0 (xdrive; foo)"},
+func TestBuild(t *testing.T) {
+	cases := []struct{ version, core, citrus, want string }{
+		{"1.5.1.Alpha", "1.19.35", testCitrus, "clash.meta/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1"},
+		{"1.5.1", "1.19.35", "", "clash.meta/v1.19.35 ClashFest/1.5.1"},
+		{"1.5.1.Alpha.debug", "", testCitrus, "clash.meta/mihomo citrus/v1.0.0-beta.4 ClashFest/1.5.1"},
+		{"unknown", "1.19.35", "", "clash.meta/v1.19.35 ClashFest/unknown"},
 	}
 	for _, tc := range cases {
-		if got := Build("1.3.0.Alpha", "1.19.32", tc.features...); got != tc.want {
-			t.Errorf("Build(%v) = %q, want %q", tc.features, got, tc.want)
+		if got := Build(tc.version, tc.core, tc.citrus); got != tc.want {
+			t.Errorf("Build(%q, %q, %q) = %q, want %q", tc.version, tc.core, tc.citrus, got, tc.want)
 		}
-	}
-	ua := Build("1.3.0", "1.19.32", "xdrive")
-	if !marzbanClashMeta.MatchString(ua) || marzbanLegacy.MatchString(ua) {
-		t.Errorf("%q must still select the clash-meta format", ua)
-	}
-	if m := mikanCore.FindStringSubmatch(ua); m == nil || m[2] != "1.19.32" {
-		t.Errorf("mikan must still read the core version from %q", ua)
 	}
 }
 
-func TestBuildNonSemverVersionNamePassesThrough(t *testing.T) {
-	got := Build("unknown", "1.19.32")
-	want := "mihomo/1.19.32 ClashFest/unknown"
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
+// The panel-side pickers this UA has to satisfy.
+var (
+	marzbanClashMeta = regexp.MustCompile(`^([Cc]lash-verge|[Cc]lash[-.]?[Mm]eta|[Ff][Ll][Cc]lash|[Mm]ihomo)`)
+	remnawaveMihomo  = regexp.MustCompile(`(?i)^(?:flclash|rabbit|flowvy|murge|mihomo|prizrak-box|koala-clash|clash(?:-verge|-nyanpasu|x meta|[-.]?meta))`)
+	mikanCore        = regexp.MustCompile(`(?:mihomo|clash[.-]?meta)/v?(\d+\.\d+\.\d+)`)
+	mikanCitrus      = regexp.MustCompile(`(?:^|\s)citrus/v?(\d+\.\d+\.\d+(?:-[0-9a-z.]+)?)`)
+)
+
+func TestBuildMatchesPanelPickers(t *testing.T) {
+	known, unknown := Build("1.5.1", "1.19.35", testCitrus), Build("1.5.1.Alpha", "", testCitrus)
+	for _, ua := range []string{known, unknown} {
+		// Both panels test this branch before their legacy `^clash` one.
+		if !marzbanClashMeta.MatchString(ua) || !remnawaveMihomo.MatchString(ua) {
+			t.Errorf("%q must select the clash-meta format on Marzban/Remnawave", ua)
+		}
+		if m := mikanCitrus.FindStringSubmatch(ua); m == nil || m[1] != "1.0.0-beta.4" {
+			t.Errorf("mikan must read the Citrus release from %q", ua)
+		}
+	}
+	if m := mikanCore.FindStringSubmatch(known); m == nil || m[1] != "1.19.35" {
+		t.Errorf("mikan must read the core version from %q", known)
+	}
+	if mikanCore.MatchString(unknown) {
+		t.Errorf("no core version known: mikan must not see one in %q", unknown)
 	}
 }
 

@@ -82,7 +82,6 @@ object Bridge {
     external fun nativeQueryConfiguration(): String
     external fun nativeSubscribeLogcat(callback: LogcatInterface)
     external fun nativeCoreVersion(): String
-    external fun nativeCoreFeatures(): String?
     external fun nativeDesyncCapabilities(): String?
     external fun nativeDesyncPresets(): String?
     external fun nativeDesyncServices(): String?

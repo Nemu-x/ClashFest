@@ -1,0 +1,39 @@
+# Citrus compatibility fixture, see docs/core-patches.md (Citrus compatibility suite).
+# Source: getmikan/Citrus@648e4eb7 site/src/content/docs/en/start/fragment.mdx (yaml block)
+# License: GPL-3.0 (Citrus, like ClashFest). Copied as test data.
+# Changes from the source (ClashFest):
+#   - placeholders of reality-opts replaced, max-split uncommented
+#   - the same block added to a trojan and an anytls proxy, which Citrus takes too
+#   - wrapped into a minimal profile
+
+proxies:
+  - name: vless-reality
+    type: vless
+    server: node.example.com
+    port: 443
+    uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+    tls: true
+    servername: www.example.com
+    reality-opts: { public-key: "CrrQSjAG_YkHLwvM2M-7XkKJilgL5upBKCp0od0tLhE", short-id: "10f897e26c4b9478" }
+    client-fingerprint: chrome
+    fragment-opts:
+      packets: tlshello
+      length: 100-200
+      delay: 0
+      max-split: 8
+  - name: trojan
+    type: trojan
+    server: node.example.com
+    port: 443
+    password: password
+    fragment-opts: { packets: tlshello, length: 100-200, delay: 10-20 }
+  - name: anytls
+    type: anytls
+    server: node.example.com
+    port: 443
+    password: password
+    fragment-opts: { packets: tlshello, length: 100-200, delay: 0 }
+proxy-groups:
+  - {name: GLOBAL, type: select, proxies: [vless-reality, trojan, anytls]}
+rules:
+  - MATCH,GLOBAL
