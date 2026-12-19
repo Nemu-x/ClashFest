@@ -4,6 +4,7 @@ import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.core.model.ProxyGroup
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.service.model.ProxyGroupPreviewRow
 import java.util.UUID
 
 internal fun proxySelectionKey(uuid: UUID, groupName: String): String =
@@ -48,25 +49,28 @@ internal fun shouldHideProxyName(groupName: String, proxyName: String): Boolean 
 }
 
 /**
+ * Offline twin of the engine's `queryProxyGroupNames` (native/tunnel/proxies.go): `hidden: true`
+ * groups are never listed, and with "Hide non-selectable groups" on only Selector and Fallback
+ * stay. Kept in sync deliberately, or the pill bar reflows the moment the tunnel comes up.
+ * Hidden groups remain reachable as members of the groups that reference them.
+ */
+internal fun visibleOfflineGroups(
+    preview: Map<String, ProxyGroupPreviewRow>,
+    excludeNotSelectable: Boolean,
+): List<String> = preview.entries
+    .filterNot { (_, row) ->
+        row.hidden || excludeNotSelectable &&
+            row.type != Proxy.Type.Selector && row.type != Proxy.Type.Fallback
+    }
+    .map { (name, _) -> name }
+
+/**
  * Owns [ProfileAdapter]'s proxy-selection logic: which groups a profile shows, which group the
  * summaries follow, which node is selected in a group (engine detail vs offline preview, with the
  * pending pick overlaid) and the delay a node row displays. Reads the adapter's state through
  * [adapter]; holds no state of its own.
  */
 internal class ProxySelectionResolver(private val adapter: ProfileAdapter) {
-    /**
-     * Mirrors the engine's own visibility rule for "Hide non-selectable groups"
-     * (`proxyGroupVisibleWithSelectableFilter`, native/tunnel/proxies.go): url-test, load-balance
-     * and relay groups drop out, while Selector and Fallback stay — nested fallback chains are
-     * common in subscription layouts.
-     *
-     * Kept in sync deliberately. The engine list is queried WITH the user's setting, so without
-     * this the offline preview showed auto groups that vanished the instant the tunnel came up,
-     * and the pill bar visibly reflowed on connect.
-     */
-    private fun isFilteredOutAsNotSelectable(type: Proxy.Type): Boolean =
-        adapter.excludeNotSelectable && type != Proxy.Type.Selector && type != Proxy.Type.Fallback
-
     /** Engine data applies only when the expanded card is the active profile and VPN is on. */
     internal fun useEngineFor(profile: Profile): Boolean =
         adapter.clashRunning &&
@@ -78,76 +82,28 @@ internal class ProxySelectionResolver(private val adapter: ProfileAdapter) {
         if (profile.uuid !in adapter.expandedUuids || !profile.imported) {
             return emptyList()
         }
-        // proxyGroupNames is the visible-only list (from queryProxyGroupNames).
-        // offlinePreviewByProfile keys include hidden too (parseProxyGroupsPreview
-        // is called with includeHidden=true), so we filter back to visible here
-        // and then narrowly surface a hidden auto-subgroup only when the
-        // visible parent is a pure dispatch shell — i.e. all of its declared
-        // members are themselves group names, none are dialable leaf nodes.
-        // That catches the kaso.fyi pattern (one visible select root whose
-        // only members are hidden url-test/fallback subgroups) without
-        // polluting the pill bar of typical mixed configs that legitimately
-        // reference hidden auto groups as backup paths alongside leaf nodes.
-        val offlinePreview = adapter.offlinePreviewByProfile[profile.uuid]
-        val visible = if (useEngineFor(profile)) {
-            adapter.proxyGroupNames
-        } else {
-            offlinePreview?.entries
-                ?.filterNot { (_, row) -> row.hidden || isFilteredOutAsNotSelectable(row.type) }
-                ?.map { (k, _) -> k }
-                ?.toList()
-                .orEmpty()
-        }
-        if (offlinePreview.isNullOrEmpty()) return visible
-
-        val visibleSet = visible.toHashSet()
-        // Global pure-shell test: every visible root must reference *only*
-        // other proxy-groups (no leaves, no special targets like DIRECT /
-        // REJECT). That uniquely identifies a kaso-style config whose top
-        // level is a dispatch tree delegating routing to hidden auto
-        // subgroups. A standard subscription will have at least one visible
-        // root with concrete leaf nodes in its `proxies:`, which fails the
-        // shell test and short-circuits the heuristic — its hidden auto
-        // backups stay hidden, which is what the user expects.
-        val configIsPureShell = visible.isNotEmpty() && visible.all { vname ->
-            val row = uniqueGroupMatch(offlinePreview, vname)
-                ?: return@all false
-            val staticRefs = row.staticProxies
-            if (staticRefs.isEmpty()) return@all false
-            staticRefs.all { memberName ->
-                offlinePreview[memberName] != null ||
-                    offlinePreview.entries.any { groupsMatchKey(memberName, it.key) }
-            }
-        }
-        if (!configIsPureShell) return visible
-
-        val extras = LinkedHashSet<String>()
-        for (vname in visible) {
-            val row = uniqueGroupMatch(offlinePreview, vname)
-                ?: continue
-            for (memberName in row.staticProxies) {
-                if (memberName in visibleSet || memberName in extras) continue
-                val memberRow = uniqueGroupMatch(offlinePreview, memberName)
-                    ?: continue
-                if (!memberRow.hidden) continue
-                // Only auto types help routing — Selector/Unknown hidden roots
-                // (e.g. mihomo's auto GLOBAL when the config defines its own)
-                // would just add noise.
-                if (memberRow.type != Proxy.Type.URLTest &&
-                    memberRow.type != Proxy.Type.Fallback &&
-                    memberRow.type != Proxy.Type.LoadBalance
-                ) continue
-                extras.add(memberName)
-            }
-        }
-        return if (extras.isEmpty()) visible else visible + extras.toList()
+        return visibleGroups(profile)
     }
 
-    private fun groupsForSelectionSummary(profile: Profile): List<String> {
-        if (!profile.imported) return emptyList()
-        return if (useEngineFor(profile)) {
+    /** Groups offered to the user: the engine's list while it runs, else the same rule offline. */
+    private fun visibleGroups(profile: Profile): List<String> =
+        if (useEngineFor(profile)) {
             adapter.proxyGroupNames
         } else {
+            visibleOfflineGroups(
+                adapter.offlinePreviewByProfile[profile.uuid].orEmpty(),
+                adapter.excludeNotSelectable,
+            )
+        }
+
+    /**
+     * Same list as the picker, because [ProfileAdapter.selectedGroupIndex] is an index into it.
+     * Only when a profile hides every group do the hidden ones stand in, so the summary still
+     * names a node.
+     */
+    private fun groupsForSelectionSummary(profile: Profile): List<String> {
+        if (!profile.imported) return emptyList()
+        return visibleGroups(profile).ifEmpty {
             adapter.offlinePreviewByProfile[profile.uuid]?.keys?.toList().orEmpty()
         }
     }

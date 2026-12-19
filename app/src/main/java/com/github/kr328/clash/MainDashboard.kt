@@ -187,12 +187,6 @@ internal class MainDashboard(private val activity: MainActivity) {
 
         val proxyNames = if (running) {
             runCatching {
-                // Visible-only here. ProfileAdapter.effectiveGroupsForProfile
-                // applies a 1-hop heuristic on top to surface any hidden auto
-                // subgroups (URLTest/Fallback/LoadBalance) that are direct
-                // members of a visible root — covers the kaso.fyi pattern
-                // (one visible select root, hidden auto children) without
-                // flooding the pill bar with deeper internal infra.
                 withClash { queryProxyGroupNames(uiStore.proxyExcludeNotSelectable) }
             }.getOrDefault(emptyList())
         } else {

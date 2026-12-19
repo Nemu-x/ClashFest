@@ -3,9 +3,6 @@ package com.github.kr328.clash.service
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.ProfileSnapshot
 import com.github.kr328.clash.core.model.Proxy
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import com.github.kr328.clash.service.model.ProxyGroupPreviewRow
 import java.io.File
 import java.util.*
@@ -99,11 +96,6 @@ internal class ProfileSnapshotCache {
      * Engine-resolved membership for the offline preview, or null when mihomo cannot parse the
      * config (caller falls back to the Kotlin preview).
      *
-     * `staticProxies` still comes from the snapshot: it must stay the *declared* `proxies:` list,
-     * never the expanded one, because the picker's 1-hop heuristic uses it to tell a pure dispatch
-     * shell from a group whose members are flat only because of `include-all`.
-     */
-    /**
      * Cache wrapper over [engineProxyGroupsPreviewUncached]: reuses the resolved preview while
      * config.yaml's lastModified is unchanged, so the dashboard ticker's ~2s cadence no longer
      * re-runs mihomo's full parse on every tick (the 0.10.1 battery regression). Both a resolved
@@ -113,7 +105,6 @@ internal class ProfileSnapshotCache {
     internal fun engineProxyGroupsPreview(
         uuid: UUID,
         file: File,
-        snapshot: ProfileSnapshot,
     ): Map<String, ProxyGroupPreviewRow>? {
         val lastMod = file.lastModified()
         synchronized(enginePreviewCacheLock) {
@@ -125,7 +116,7 @@ internal class ProfileSnapshotCache {
                 return cached.preview
             }
         }
-        val computed = engineProxyGroupsPreviewUncached(file, snapshot)
+        val computed = engineProxyGroupsPreviewUncached(file)
         synchronized(enginePreviewCacheLock) {
             enginePreviewCache[uuid] = CachedEnginePreview(lastMod, computed)
             while (enginePreviewCache.size > SNAPSHOT_CACHE_MAX) {
@@ -137,26 +128,15 @@ internal class ProfileSnapshotCache {
 
     private fun engineProxyGroupsPreviewUncached(
         file: File,
-        snapshot: ProfileSnapshot,
     ): Map<String, ProxyGroupPreviewRow>? {
         val resolved = runCatching { Clash.resolveProxyGroups(file.readText()) }.getOrNull()
             ?: return null
-
-        val declaredByName = HashMap<String, List<String>>(snapshot.proxyGroups.size)
-        for (group in snapshot.proxyGroups) {
-            val name = (group["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            if (name.isEmpty()) continue
-            declaredByName[name] = (group["proxies"] as? JsonArray)
-                .orEmpty()
-                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
-        }
 
         return resolved.associate { group ->
             group.name to ProxyGroupPreviewRow(
                 type = engineGroupType(group.type),
                 members = group.all,
                 hidden = group.hidden,
-                staticProxies = declaredByName[group.name].orEmpty(),
             )
         }
     }
