@@ -55,44 +55,26 @@ object SubscriptionRequestHeaders {
     /**
      * The mihomo release tag the core was built from ("v1.19.32"), installed by the
      * Application from `core.BuildConfig.CORE_TAG`; common cannot depend on :core.
-     * Null/blank means unknown and the UA then carries a bare `mihomo` token.
+     * Null/blank means unknown and the UA then carries `clash.meta/mihomo`.
      */
     @Volatile
     var coreTag: String? = null
 
     /**
-     * Optional core capabilities (`Clash.coreFeatures()`, e.g. "xdrive"), installed by the
-     * Application as a provider because common cannot depend on :core. Resolved on the first
-     * UA build, not at startup, so no process loads the native library just for this; the list
-     * is static per build, so it is cached once resolved. A failing provider means none.
+     * The Citrus release the core covers ("v1.0.0-beta.4"), installed by the Application from
+     * `core.BuildConfig.CITRUS_COMPAT`. Empty leaves the token out.
      */
     @Volatile
-    var coreFeaturesProvider: (() -> List<String>)? = null
-
-    @Volatile
-    private var resolvedCoreFeatures: List<String>? = null
-
-    private fun coreFeatures(): List<String> {
-        resolvedCoreFeatures?.let { return it }
-        val provider = coreFeaturesProvider ?: return emptyList()
-        val features = try {
-            provider()
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        resolvedCoreFeatures = features
-        return features
-    }
+    var citrusCompat: String = ""
 
     private val releaseTag = Regex("""^v?(\d+\.\d+\.\d+)$""")
     private val semverPrefix = Regex("""^v?(\d+\.\d+\.\d+)""")
 
     /**
      * Same string the native subscription fetch sends (`native/useragent` in Go):
-     * `mihomo/<coreVersion> ClashFest/<semver>`, plus ` (<features>)` when the core
-     * carries optional capabilities. The mihomo token leads because Marzban / Remnawave
-     * pick the clash-meta output format from the first token and would route a
-     * `ClashFest/…`-first UA into their legacy clash branch.
+     * `clash.meta/v<core> mihomo/v<core> citrus/<release> ClashFest/<semver>`. `clash.meta/` leads because
+     * Marzban / Remnawave pick the clash-meta output format from the first token and would
+     * route a `ClashFest/…`-first UA into their legacy clash branch.
      */
     fun defaultUserAgent(context: Context): String {
         val ver = try {
@@ -100,22 +82,21 @@ object SubscriptionRequestHeaders {
         } catch (_: Exception) {
             "0"
         }
-        return buildDefaultUserAgent(ver, coreTag, coreFeatures())
+        return buildDefaultUserAgent(ver, coreTag, citrusCompat)
     }
 
     fun buildDefaultUserAgent(
         versionName: String,
         coreTag: String?,
-        features: List<String> = emptyList(),
+        citrusCompat: String = "",
     ): String {
         val core = coreTag?.trim()?.let { releaseTag.find(it)?.groupValues?.get(1) }
         val app = semverPrefix.find(versionName)?.groupValues?.get(1) ?: versionName
         return buildString {
-            append("mihomo")
-            if (!core.isNullOrEmpty()) append('/').append(core)
+            append("clash.meta/")
+            if (core.isNullOrEmpty()) append("mihomo") else append('v').append(core).append(" mihomo/v").append(core)
+            if (citrusCompat.isNotEmpty()) append(" citrus/").append(citrusCompat)
             append(" ClashFest/").append(app)
-            val comment = features.map { it.trim() }.filter { it.isNotEmpty() }
-            if (comment.isNotEmpty()) append(" (").append(comment.joinToString("; ")).append(')')
         }
     }
 

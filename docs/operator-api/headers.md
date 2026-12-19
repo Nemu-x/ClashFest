@@ -405,7 +405,7 @@ X-Update-On-Connect: always
 
 ### REALITY with old and new Xray (client setting, no header)
 
-Xray-core 26.9.8+ rejects a REALITY ClientHello without an X25519MLKEM768 key share, while Xray 24.x servers silently drop one that carries it, and a server never says which kind it is. Since 1.2.2 ClashFest settles this per server: in **Auto** (the default, **Settings → Network → "REALITY: ML-KEM key share"**) it tries the classic handshake first, switches after a failure and remembers what worked for each server and public key. **Always** / **Never** force one side. **"REALITY: client version"** sets the version reported to servers configured with `minClientVer` / `maxClientVer` (default `26.11.9`). A node shipped with `reality-opts.support-x25519mlkem768: true` always offers the key share, so operators on current Xray can still pin it in the subscription. Tested against Xray 24.12.31, 25.7.25, 26.4.13, 26.9.9 and 26.11.9. `client-fingerprint: chrome155` (Chrome 155, the default of Xray 26.11.9) is understood when the User-Agent lists the `chrome155` feature; `chrome` stays Chrome 133.
+Xray-core 26.9.8+ rejects a REALITY ClientHello without an X25519MLKEM768 key share, while Xray 24.x servers silently drop one that carries it, and a server never says which kind it is. Since 1.2.2 ClashFest settles this per server: in **Auto** (the default, **Settings → Network → "REALITY: ML-KEM key share"**) it tries the classic handshake first, switches after a failure and remembers what worked for each server and public key. **Always** / **Never** force one side. **"REALITY: client version"** sets the version reported to servers configured with `minClientVer` / `maxClientVer` (default `26.11.9`). A node shipped with `reality-opts.support-x25519mlkem768: true` always offers the key share, so operators on current Xray can still pin it in the subscription. Tested against Xray 24.12.31, 25.7.25, 26.4.13, 26.9.9 and 26.11.9. `client-fingerprint: chrome155` (Chrome 155, the default of Xray 26.11.9) is understood since 1.4.0 (the User-Agent names `citrus/v1.0.0-beta.3` or newer); `chrome` stays Chrome 133.
 
 ### `X-Network-Stack`
 
@@ -527,7 +527,7 @@ Panels can rely on these request headers (full detail in [supported-headers.md](
 
 | Header | Value |
 |---|---|
-| `User-Agent` | `mihomo/<core version> ClashFest/<app version>`, e.g. `mihomo/1.19.32 ClashFest/1.2.2`. The core token leads because Marzban / Remnawave pick the Clash Meta format from the first token. A per-profile "User-Agent override" replaces the whole string. |
+| `User-Agent` | `clash.meta/v<core version> mihomo/v<core version> citrus/<Citrus release> ClashFest/<app version>`, e.g. `clash.meta/v1.19.35 mihomo/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1`. `clash.meta/` leads because Marzban / Remnawave pick the Clash Meta format from the first token; `mihomo/` repeats the version for panels that look for that name. `citrus/` names the [Citrus](https://github.com/getmikan/Citrus) release whose client options ClashFest understands. Up to 1.5.0 the string was `mihomo/<core version> ClashFest/<app version> (xdrive; chain; ...)`: match `ClashFest/` and the core version wherever they stand. A per-profile "User-Agent override" replaces the whole string. |
 | `x-hwid` | SHA-256 of the package name and Android's per-app ID (hex), stable per install |
 | `x-device-os` | `Android` |
 | `x-ver-os` | Android release, e.g. `15` |

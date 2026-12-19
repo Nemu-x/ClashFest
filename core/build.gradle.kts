@@ -24,7 +24,7 @@ val mihomoHead = providers.exec {
 // The mihomo release tag, resolved like CMakeLists.txt does for the Go side (exact
 // tag of HEAD, else nearest release tag, else the require line in go.mod) and
 // exposed as BuildConfig.CORE_TAG so Kotlin HTTP probes can advertise the same
-// `mihomo/<version>` the native subscription fetch sends. Empty when unknown.
+// `clash.meta/v<version>` the native subscription fetch sends. Empty when unknown.
 fun gitDescribe(vararg extra: String): String {
     val result = providers.exec {
         commandLine(
@@ -42,6 +42,16 @@ val mihomoTag: String = gitDescribe("--exact-match").ifEmpty { gitDescribe("--ab
     } else {
         ""
     }
+}
+
+// The Citrus release the core's client options cover, for the same User-Agent. Read from the
+// Go constant so both sides send one value, and exposed as BuildConfig.CITRUS_COMPAT: asking
+// the native library would load all of libclash.so into the UI process for one string.
+val citrusCompat: String = providers.fileContents(
+    layout.projectDirectory.file("src/main/golang/native/features/features.go"),
+).asText.get().let { source ->
+    Regex("""const CitrusCompat = "([^"]+)"""").find(source)?.groupValues?.get(1)
+        ?: error("CitrusCompat not found in native/features/features.go")
 }
 
 // ClashFest patch series for the mihomo submodule (core/patches/mihomo/*.patch).
@@ -281,6 +291,7 @@ golang {
 android {
     defaultConfig {
         buildConfigField("String", "CORE_TAG", "\"$mihomoTag\"")
+        buildConfigField("String", "CITRUS_COMPAT", "\"$citrusCompat\"")
     }
 
     productFlavors {

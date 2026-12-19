@@ -1,15 +1,13 @@
-// Package features lists the optional core capabilities this libclash.so was
-// built with, for the subscription User-Agent: panels can then serve
-// transports that vanilla mihomo would reject.
+// Package features names the Citrus release whose client surface this
+// libclash.so covers, for the subscription User-Agent: panels can then serve
+// what vanilla mihomo would reject.
 //
-// Every entry is tied to the code that implements it at compile time, so a
-// build without the matching core patch fails here instead of advertising a
-// feature that is not there (see docs/core-patches.md).
+// The claim is tied at compile time to the code behind it, so a build without
+// the core patches fails here instead of advertising what is not there (see
+// docs/core-patches.md).
 package features
 
 import (
-	"strings"
-
 	// "ech-xray": ech-opts in the Xray forms (ECH CONFIGS PEM, query-server), core patch 0009.
 	// "fragment": fragment-opts on a proxy, core patch 0033.
 	// "desync": outbounds of type desync (github.com/Nemu-x/desync), core patch 0021.
@@ -50,12 +48,7 @@ var (
 	_ = C.Desync
 )
 
-// List returns the capability tokens in a stable order.
-func List() []string {
-	return []string{"xdrive", "chain", "mldsa65", "pin-list", "ech-xray", "desync", "chrome155", "mlkem-fingerprint", "fragment", "mux-cool", "finalmask", "firefox160"}
-}
-
-// String is List joined with commas, the form the bridge hands to Kotlin.
-func String() string {
-	return strings.Join(List(), ",")
-}
+// CitrusCompat is the latest Citrus release (getmikan/Citrus) whose client
+// options the compat suite in native/snapshot covers. It is not our core
+// version; bump it together with the suite (docs/core-patches.md).
+const CitrusCompat = "v1.0.0-beta.4"

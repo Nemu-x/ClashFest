@@ -41,7 +41,7 @@ func VersionName() string {
 
 // ApplyCoreTag records the mihomo release tag the core was built from. Anything
 // that is not a release tag leaves the core version unknown and the User-Agent
-// then carries a bare `mihomo` token (see useragent).
+// then carries `clash.meta/mihomo` (see useragent).
 func ApplyCoreTag(tag string) {
 	coreVersion = useragent.CoreVersionFromTag(tag)
 }
@@ -54,7 +54,7 @@ func CoreVersion() string {
 // SubscriptionUserAgent is the default User-Agent for subscription fetches; a
 // per-profile override replaces it via MergeSubscriptionFetchHeaders.
 func SubscriptionUserAgent() string {
-	return useragent.Build(appVersionName, coreVersion, features.List()...)
+	return useragent.Build(appVersionName, coreVersion, features.CitrusCompat)
 }
 
 func PlatformVersion() int {
