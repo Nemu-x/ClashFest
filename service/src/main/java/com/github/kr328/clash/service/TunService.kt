@@ -13,6 +13,7 @@ import com.github.kr328.clash.service.clash.clashRuntime
 import com.github.kr328.clash.service.clash.module.*
 import com.github.kr328.clash.service.model.AccessControlMode
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.TunCongestionResolver
 import com.github.kr328.clash.service.util.TunStackResolver
 import com.github.kr328.clash.service.util.importedDir
 import com.github.kr328.clash.service.util.cancelAndJoinBlocking
@@ -241,6 +242,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
                 allowBypass()
             }
 
+            val configYaml = readActiveProfileConfigYaml()
             TunModule.TunDevice(
                 fd = establish()?.detachFd()
                     ?: throw NullPointerException("Establish VPN rejected by system"),
@@ -249,11 +251,12 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
                 stack = TunStackResolver.resolve(
                     store.tunStackMode,
                     store.activeProfile?.let { store.subscriptionNetworkStackFor(it) },
-                    readActiveProfileConfigYaml(),
+                    configYaml,
                 ).also { store.appliedTunStack = it },
                 gateway = "$TUN_GATEWAY/$TUN_SUBNET_PREFIX" + if (store.allowIpv6) ",$TUN_GATEWAY6/$TUN_SUBNET_PREFIX6" else "",
                 portal = TUN_PORTAL + if (store.allowIpv6) ",$TUN_PORTAL6" else "",
                 dns = buildTunDnsEndpoints(store.dnsHijacking, store.allowIpv6),
+                congestion = TunCongestionResolver.resolve(store.tunCongestionControl, configYaml),
             )
         }
 

@@ -19,6 +19,7 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
         val gateway: String,
         val portal: String,
         val dns: String,
+        val congestion: String = "",
     )
 
     private val connectivity = service.getSystemService<ConnectivityManager>()!!
@@ -61,6 +62,7 @@ class TunModule(private val vpn: VpnService) : Module<Unit>(vpn) {
             gateway = device.gateway,
             portal = device.portal,
             dns = device.dns,
+            congestion = device.congestion,
             markSocket = vpn::protect,
             querySocketUid = this::queryUid
         )

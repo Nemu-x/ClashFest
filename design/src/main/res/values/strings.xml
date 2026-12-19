@@ -888,6 +888,11 @@ Presets only change <b>where</b> files are downloaded from (CDN / host). It is s
     <string name="tun_stack_mode">Stack Mode</string>
     <string name="tun_stack_auto">Auto</string>
     <string name="tun_stack_auto_fmt">Auto: %1$s</string>
+    <string name="tun_congestion_control">TCP congestion control</string>
+    <string name="tun_congestion_cubic">CUBIC (default)</string>
+    <string name="tun_congestion_reno">Reno</string>
+    <string name="tun_congestion_bbr">BBR</string>
+    <string name="tun_congestion_bbr3">BBRv3</string>
     <string name="tun_stack_operator_fmt">Set by operator: %1$s</string>
     <string name="tun_stack_system">System Stack</string>
     <string name="tun_stack_gvisor">Gvisor Stack</string>
