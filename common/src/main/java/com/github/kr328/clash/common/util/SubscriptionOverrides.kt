@@ -72,7 +72,7 @@ object SubscriptionRequestHeaders {
 
     /**
      * Same string the native subscription fetch sends (`native/useragent` in Go):
-     * `clash.meta/v<core> citrus/<release> ClashFest/<semver>`. The core token leads because
+     * `clash.meta/v<core> mihomo/v<core> citrus/<release> ClashFest/<semver>`. `clash.meta/` leads because
      * Marzban / Remnawave pick the clash-meta output format from the first token and would
      * route a `ClashFest/…`-first UA into their legacy clash branch.
      */
@@ -94,7 +94,7 @@ object SubscriptionRequestHeaders {
         val app = semverPrefix.find(versionName)?.groupValues?.get(1) ?: versionName
         return buildString {
             append("clash.meta/")
-            if (core.isNullOrEmpty()) append("mihomo") else append('v').append(core)
+            if (core.isNullOrEmpty()) append("mihomo") else append('v').append(core).append(" mihomo/v").append(core)
             if (citrusCompat.isNotEmpty()) append(" citrus/").append(citrusCompat)
             append(" ClashFest/").append(app)
         }

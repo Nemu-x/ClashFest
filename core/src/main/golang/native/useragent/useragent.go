@@ -15,12 +15,14 @@ import (
 // `^(clash-verge|clash[-.]?meta|flclash|mihomo)` and fall back to the legacy
 // clash format for anything else that starts with `clash` — which is exactly
 // what `ClashFest/...` would hit. So the core token leads and the app token
-// follows. mikan gates protocols on `(mihomo|clash[.-]?meta)/v?X.Y.Z` found
+// follows. `mihomo/` repeats the version for panels and scripts that look for
+// that name only. mikan gates protocols on `(mihomo|clash[.-]?meta)/v?X.Y.Z` found
 // anywhere in the UA, and panels tell a Citrus client from a stock mihomo by
 // the `citrus/<release>` token, written the way a Citrus core writes its own.
-// SlothClash sends the same shape.
+// SlothClash sends the same shape without the `mihomo/` token.
 const (
 	core    = "clash.meta"
+	mihomo  = "mihomo"
 	citrus  = "citrus"
 	product = "ClashFest"
 )
@@ -43,7 +45,7 @@ func CoreVersionFromTag(tag string) string {
 
 // Build composes the default subscription User-Agent, e.g.
 //
-//	clash.meta/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1
+//	clash.meta/v1.19.35 mihomo/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1
 //
 // The ClashFest token carries the bare semver of versionName (flavour and
 // build-type suffixes stripped) so it can be matched like the core one.
@@ -51,9 +53,9 @@ func CoreVersionFromTag(tag string) string {
 // the right format for every panel, never a made-up number. An empty
 // citrusCompat leaves its token out.
 func Build(versionName, coreVersion, citrusCompat string) string {
-	ua := core + "/mihomo"
+	ua := core + "/" + mihomo
 	if coreVersion != "" {
-		ua = core + "/v" + coreVersion
+		ua = core + "/v" + coreVersion + " " + mihomo + "/v" + coreVersion
 	}
 	if citrusCompat != "" {
 		ua += " " + citrus + "/" + citrusCompat

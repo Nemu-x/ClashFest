@@ -9,10 +9,10 @@ const testCitrus = "v1.0.0-beta.4"
 
 func TestBuild(t *testing.T) {
 	cases := []struct{ version, core, citrus, want string }{
-		{"1.5.1.Alpha", "1.19.35", testCitrus, "clash.meta/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1"},
-		{"1.5.1", "1.19.35", "", "clash.meta/v1.19.35 ClashFest/1.5.1"},
+		{"1.5.1.Alpha", "1.19.35", testCitrus, "clash.meta/v1.19.35 mihomo/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1"},
+		{"1.5.1", "1.19.35", "", "clash.meta/v1.19.35 mihomo/v1.19.35 ClashFest/1.5.1"},
 		{"1.5.1.Alpha.debug", "", testCitrus, "clash.meta/mihomo citrus/v1.0.0-beta.4 ClashFest/1.5.1"},
-		{"unknown", "1.19.35", "", "clash.meta/v1.19.35 ClashFest/unknown"},
+		{"unknown", "1.19.35", "", "clash.meta/v1.19.35 mihomo/v1.19.35 ClashFest/unknown"},
 	}
 	for _, tc := range cases {
 		if got := Build(tc.version, tc.core, tc.citrus); got != tc.want {

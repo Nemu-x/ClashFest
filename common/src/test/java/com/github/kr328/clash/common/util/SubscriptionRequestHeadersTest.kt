@@ -15,9 +15,9 @@ class SubscriptionRequestHeadersTest {
 
     @Test
     fun coreCitrusAndAppTokens() {
-        assertEquals("clash.meta/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1", ua("1.5.1.Alpha", "v1.19.35", citrus))
-        assertEquals("clash.meta/v1.19.35 ClashFest/1.5.1", ua("1.5.1", "1.19.35"))
-        assertEquals("clash.meta/v1.19.35 ClashFest/unknown", ua("unknown", "1.19.35"))
+        assertEquals("clash.meta/v1.19.35 mihomo/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1", ua("1.5.1.Alpha", "v1.19.35", citrus))
+        assertEquals("clash.meta/v1.19.35 mihomo/v1.19.35 ClashFest/1.5.1", ua("1.5.1", "1.19.35"))
+        assertEquals("clash.meta/v1.19.35 mihomo/v1.19.35 ClashFest/unknown", ua("unknown", "1.19.35"))
     }
 
     @Test

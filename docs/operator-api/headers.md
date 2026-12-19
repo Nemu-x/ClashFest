@@ -527,7 +527,7 @@ Panels can rely on these request headers (full detail in [supported-headers.md](
 
 | Header | Value |
 |---|---|
-| `User-Agent` | `clash.meta/v<core version> citrus/<Citrus release> ClashFest/<app version>`, e.g. `clash.meta/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1`. The core token leads because Marzban / Remnawave pick the Clash Meta format from the first token. `citrus/` names the [Citrus](https://github.com/getmikan/Citrus) release whose client options ClashFest understands. Up to 1.5.0 the string was `mihomo/<core version> ClashFest/<app version> (xdrive; chain; ...)`: match `ClashFest/` and the core version wherever they stand. A per-profile "User-Agent override" replaces the whole string. |
+| `User-Agent` | `clash.meta/v<core version> mihomo/v<core version> citrus/<Citrus release> ClashFest/<app version>`, e.g. `clash.meta/v1.19.35 mihomo/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1`. `clash.meta/` leads because Marzban / Remnawave pick the Clash Meta format from the first token; `mihomo/` repeats the version for panels that look for that name. `citrus/` names the [Citrus](https://github.com/getmikan/Citrus) release whose client options ClashFest understands. Up to 1.5.0 the string was `mihomo/<core version> ClashFest/<app version> (xdrive; chain; ...)`: match `ClashFest/` and the core version wherever they stand. A per-profile "User-Agent override" replaces the whole string. |
 | `x-hwid` | SHA-256 of the package name and Android's per-app ID (hex), stable per install |
 | `x-device-os` | `Android` |
 | `x-ver-os` | Android release, e.g. `15` |
