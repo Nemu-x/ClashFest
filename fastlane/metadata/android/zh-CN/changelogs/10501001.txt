@@ -1,0 +1,1 @@
+新增：MIPS 网络栈的 TCP 拥塞控制（设置 > 网络）：自动、CUBIC、Reno、BBR 或 BBRv3。修复：订阅中标记为隐藏的策略组不再显示；列表快速刷新后配置卡片不再错乱；删除当前配置后立即切换到下一个。User-Agent 现包含 clash.meta、mihomo 和 Citrus，可被更多订阅面板识别。
