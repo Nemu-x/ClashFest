@@ -524,19 +524,21 @@ object ProfileProcessor {
                 pending.deleteRecursively()
                 imported.deleteRecursively()
 
-                context.sendProfileChanged(uuid)
-
                 // Deleting the active profile left activeProfile pointing at a uuid that no
                 // longer exists: the engine had "No profile selected" and Home showed no
-                // profile. Hand the active slot to the first remaining profile instead.
+                // profile. Hand the active slot to the first remaining profile instead, before
+                // telling anyone: a screen refreshing in between would find no active profile.
                 val store = ServiceStore(context)
+                var next: UUID? = null
                 if (store.activeProfile == uuid) {
-                    val next = ImportedDao().queryAllOrderedUUIDs()
+                    next = ImportedDao().queryAllOrderedUUIDs()
                         .map { it.uuid }
                         .firstOrNull { it != uuid && ImportedDao().exists(it) }
                     store.activeProfile = next
-                    next?.let { context.sendProfileChanged(it) }
                 }
+
+                context.sendProfileChanged(uuid)
+                next?.let { context.sendProfileChanged(it) }
             }
         }
     }
