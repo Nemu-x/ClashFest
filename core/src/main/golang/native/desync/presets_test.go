@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	lib "github.com/Nemu-x/desync"
 	"github.com/Nemu-x/desync/presets"
@@ -138,6 +139,20 @@ func TestPresetOptionsRoundTripThroughOutbound(t *testing.T) {
 		if u.TTL != o.TTL || u.Repeats != wantRepeats || u.Template != wantTemplate || u.QUICOnly != o.QUICOnly {
 			t.Errorf("%s: outbound reports %s", p.Name, proxy)
 		}
+	}
+}
+
+// A library option the outbound has a key for must not get lost on the way.
+func TestTCPOptionsCarryRecordVersionAndHold(t *testing.T) {
+	o, err := tcpOptions(lib.Options{RecordVersion: lib.VersionTLS13Record, Fake: &lib.FakeOptions{TTL: 4, Hold: 35 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.RecordVersion != "0x0304" || o.Fake.Hold != 35 {
+		t.Fatalf("%+v, fake %+v", o, o.Fake)
+	}
+	if proxy := string(parseAsProxy(t, Preset{Name: "p", Options: Options{RecordVersion: o.RecordVersion}})); !strings.Contains(proxy, `"record-version":"0x0304"`) {
+		t.Fatal(proxy)
 	}
 }
 

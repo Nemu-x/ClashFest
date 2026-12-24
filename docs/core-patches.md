@@ -322,9 +322,9 @@ at config validation: an option the platform lacks fails the proxy instead of fa
 DIRECT. Kotlin decodes the adapter type as `Proxy.Type.Desync`;
 `cfa/native/features` references `outbound.NewDesync` and `C.Desync`.
 
-**Library version.** The patches and `core/src/main/golang/go.mod` pin desync `v0.2.1` (commit
-673cbef, Nemu-x/desync#11). It carries the `presets` catalog the bridge serves (v0.2.0) and the Android fix: apps may
-not read `SIOCOUTQNSD`, so `split-wait: sent`, `disorder` and `fake` read unsent bytes from `TCP_INFO`
+**Library version.** The patches and `core/src/main/golang/go.mod` pin desync `v0.3.0`
+(since 0058; before that `v0.2.1`). It carries the `presets` catalog the bridge serves (v0.2.0) and the
+Android fix of v0.2.1: apps may not read `SIOCOUTQNSD`, so `split-wait: sent`, `disorder` and `fake` read unsent bytes from `TCP_INFO`
 (Linux 4.6+) and are decided per socket. `PlatformCapabilities()` lists them in `Conditional`; the
 outbound (0021) accepts them and notes that they are verified per connection, and a socket
 without the field fails its connection before anything is sent. That note and the auto-ttl notes are
@@ -1098,6 +1098,35 @@ server instead of the peer's address. It now dials what a connection of the appl
 
 Origin: Citrus 2a564b1b (getmikan/Citrus #239). Its main defect, dialing with metadata from before
 the route was chosen, never existed here. Tests: `hub/route`.
+
+### 0058 Desync v0.3.0
+
+On Linux and Android a `fake` could leave with the real ClientHello when the packet waited in a local
+queue (Wi-Fi, a busy qdisc), and then did nothing, without an error. The library now keeps the decoy in
+place for another 20 ms after the kernel reports the packet sent, so every connection with a `fake` takes
+about that much longer. The probe timeouts of the generated groups (5 s) and of the transfer check (10 s)
+stay as they are. All 64 fake slots busy no longer fails a connection at once: it waits for one, at most
+`fake.timeout`.
+
+New optional keys, named as in Citrus: `record-version: "0x0304"` (0x0301 to 0x0304, the version in the
+headers of the TLS records that carry the ClientHello) and `fake.hold` in milliseconds (below
+`fake.timeout`, default 20). `GET /proxies` shows both. Positions that can cut no ClientHello still load
+and are named in a warning.
+
+Measured on a Moto razr 40 over Wi-Fi with the hello of a test client, by what arrived first at the peer:
+
+| Load on the Wi-Fi link | v0.2.1 | v0.3.0, 20 ms | `hold: 60` | `hold: 120` |
+|---|---|---|---|---|
+| none | 1 of 100 decoys | 100 of 100 | | |
+| four downloads | | 19 of 30 | | |
+| four uploads | 0 of 112 | 0 of 27 | 6 of 15 | 15 of 15 |
+
+So on a busy uplink the default is too short; `fake.hold: 120` costs that much more per connection.
+
+The library's `controller` package, whose waiting also changed, is not used here: strategies are chosen by
+the core's fallback groups.
+
+Origin: Citrus 886b6c7b (getmikan/Citrus #248). Tests: `adapter/outbound`, `cfa/native/desync`.
 
 ### Looked at and left out (2026-12-24)
 

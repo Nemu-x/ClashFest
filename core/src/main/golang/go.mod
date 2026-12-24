@@ -3,7 +3,7 @@ module cfa
 go 1.25
 
 require (
-	github.com/Nemu-x/desync v0.2.1
+	github.com/Nemu-x/desync v0.3.0
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/metacubex/mihomo v1.19.36
 	golang.org/x/sync v0.11.0

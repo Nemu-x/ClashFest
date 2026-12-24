@@ -17,6 +17,7 @@ type Options struct {
 	TLSRec           string         `json:"tlsrec,omitempty" yaml:"tlsrec,omitempty"`
 	Split            string         `json:"split,omitempty" yaml:"split,omitempty"`
 	SplitDelay       int64          `json:"split-delay,omitempty" yaml:"split-delay,omitempty"`
+	RecordVersion    string         `json:"record-version,omitempty" yaml:"record-version,omitempty"`
 	SplitWait        string         `json:"split-wait,omitempty" yaml:"split-wait,omitempty"`
 	SplitWaitTimeout int64          `json:"split-wait-timeout,omitempty" yaml:"split-wait-timeout,omitempty"`
 	Disorder         bool           `json:"disorder,omitempty" yaml:"disorder,omitempty"`
@@ -49,6 +50,7 @@ type FakeOptions struct {
 	AutoTTL      *AutoTTLOptions `json:"auto-ttl,omitempty" yaml:"auto-ttl,omitempty"`
 	Prefix       int             `json:"prefix,omitempty" yaml:"prefix,omitempty"`
 	Timeout      int64           `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Hold         int64           `json:"hold,omitempty" yaml:"hold,omitempty"`
 	SNI          []string        `json:"sni,omitempty" yaml:"sni,omitempty"`
 	Randomize    bool            `json:"randomize,omitempty" yaml:"randomize,omitempty"`
 	FromOriginal bool            `json:"from-original,omitempty" yaml:"from-original,omitempty"`
@@ -99,6 +101,9 @@ func tcpOptions(o lib.Options) (Options, error) {
 		SplitDelay: o.SplitDelay.Milliseconds(),
 		Disorder:   o.Disorder,
 	}
+	if o.RecordVersion != 0 {
+		out.RecordVersion = fmt.Sprintf("%#04x", o.RecordVersion)
+	}
 	if o.SplitWait != lib.SplitWaitNone {
 		out.SplitWait = o.SplitWait.String()
 	}
@@ -120,6 +125,7 @@ func tcpOptions(o lib.Options) (Options, error) {
 			TTL:          f.TTL,
 			Prefix:       f.Prefix,
 			Timeout:      f.Timeout.Milliseconds(),
+			Hold:         f.Hold.Milliseconds(),
 			SNI:          append([]string(nil), f.SNI...),
 			Randomize:    f.Randomize,
 			FromOriginal: f.FromOriginal,
