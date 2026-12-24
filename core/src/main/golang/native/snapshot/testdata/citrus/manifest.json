@@ -12,13 +12,7 @@
             "geox-sha256.mmdb",
             "geox-sha256.asn"
           ],
-          "harmless": [
-            "geox-sha256.geoip",
-            "geox-sha256.geosite",
-            "geox-sha256.mmdb",
-            "geox-sha256.asn"
-          ],
-          "note": "geox-sha256 is ignored; the empty pins of the example mean no pin, which is vanilla's behaviour"
+          "note": "core patch 0046; the empty pins of the example mean no pin"
         }
       }
     },
@@ -832,7 +826,8 @@
       "file": "citrus-geox-sha256.yaml",
       "cases": {
         "": {
-          "outcome": "deferred:SHA-256 pins of remote geodata (Citrus #155/#156); SlothClash has it as core patch 0027 geox-sha256; ClashFest ships geodata in the APK and turns geo-auto-update off, so a pin only matters for profile-driven downloads",
+          "outcome": "accept",
+          "note": "core patch 0046",
           "citrus-only": [
             "geox-sha256.geoip",
             "geox-sha256.mmdb"
@@ -844,7 +839,8 @@
       "file": "site-security.yaml",
       "cases": {
         "": {
-          "outcome": "deferred:tls.ca-roots and tls.ca-denylist (Citrus #161); SlothClash has them as core patch 0026 ca-policy; vanilla trusts system plus bundle and every system CA, including the state interception CAs the denylist names",
+          "outcome": "accept",
+          "note": "core patch 0047",
           "citrus-only": [
             "tls.ca-roots",
             "tls.ca-denylist"

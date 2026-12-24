@@ -32,8 +32,9 @@ modified while a build tree is set up; never commit the applied patches into the
 Tests that ship inside a patch run with the Go test task (`:core:goTestNativeSnapshot`, which runs
 `go test` on `component/tls`, `component/ca`, `component/sniffer`, `component/fragment`, `dns`, `tunnel`,
 `transport/openvpn`, `transport/xdrive`, `transport/vless/muxcool`, `transport/muxcool`, `transport/xhttp`, `transport/gun`, `transport/jls`,
-`transport/vmess`, `transport/finalmask/...` (each package listed), `common/convert`,
-`adapter`, `adapter/outbound`, `listener`,
+`transport/vmess`, `transport/finalmask/...` (each package listed), `common/convert`, `common/net`,
+`common/sockopt`, `component/powersave`, `component/geodata`, `component/updater`, `component/resource`,
+`adapter`, `adapter/outbound`, `adapter/provider`, `rules/provider`, `listener`, `listener/tproxy`, `tunnel/statistic`,
 `adapter/outboundgroup`, `config` and `hub/route` from the `cfa` module, plus the desync library's
 `presets` catalog), against the patched tree. The `config` tests use testify, so `cfa`'s `go.sum` carries its checksums although
 `go.mod` does not require it; `go mod tidy` may drop them again, and
@@ -931,6 +932,139 @@ upstream in #416, not in metacubex/utls). REALITY and common TLS servers pick X2
 
 Delete when mihomo moves to a utls release with these profiles.
 
+### 0044 Power modes for background work
+
+`component/powersave`: one process-wide mode the app sets through the bridge (`setPowerMode`).
+
+| Mode | Android state | Health checks (`interval` of groups and providers) | Provider refresh | Traffic speed tick |
+|---|---|---|---|---|
+| Active (default) | in use | as configured | as configured | every second |
+| Background | screen off | at most every 30 minutes | as configured | paused while nothing is transferred |
+| Idle | Doze | none | waits | paused while nothing is transferred |
+
+Back in Active, a check that became overdue runs at once. Connections, their keep-alives, checks after
+a failed dial and checks the user starts are the same in every mode.
+
+Origin: legiz-ru/Prizrak-Core 70d9da33 (GPL-3.0). Not ported: closing idle Hysteria2 / TUIC sessions
+and dropping DoQ / DoH3 keep-alives in Idle, because they end sessions that still carry traffic state.
+Tests: `component/powersave`, `adapter/provider`, `component/resource`, `tunnel/statistic`.
+
+### 0045 TLS: fingerprint policy
+
+What the generic `client-fingerprint` names mean (`setFingerprintPolicy`):
+
+| Name | Compatibility (core default) | Modern (app default) |
+|---|---|---|
+| `chrome`, `hellochrome_auto` | Chrome 133 | Chrome 155 (0026) |
+| `firefox`, `hellofirefox_auto` | Firefox 148 | Firefox 160 (0043) |
+| `auto` | Chrome 155 | Chrome 155 |
+
+Every other name means the same under both: versioned ones (`chrome133`, `chrome155`, `firefox160`, ...),
+`safari`, `ios`, `edge`, `android`, `360`, `qq`, `random`, `randomized`. The policy never adds a
+fingerprint: a proxy without `client-fingerprint` and without REALITY keeps Go's TLS, a proxy without TLS
+is not touched, and the YAML of the profile is not rewritten. A new profile enters the Modern map only
+with a byte comparison against a browser capture (`chrome155_test.go`, `firefox160_test.go`).
+Restls resolves names through its own library and keeps that library's meaning.
+
+`EffectiveFingerprint(name)` returns the profile behind a name (`chrome 155`) for diagnostics.
+
+After getmikan/Citrus #228 and SlothClash; own code. Tests: `component/tls`; engine oracle.
+
+### 0046 `geox-sha256`
+
+Optional SHA-256 pins for `geoip`, `geosite`, `mmdb`, `asn`. A download that does not match is refused
+and the file on disk stays. A file that is already there is not checked against the pin.
+
+Origin: SlothClash 0027, after Citrus 395e8d4b and 85e07053. Tests: `component/geodata`, `config`.
+
+### 0047 `tls.ca-roots` and `tls.ca-denylist`
+
+`ca-roots: system | bundle | both` picks the root store for the core's own TLS clients,
+`ca-denylist: true` distrusts roots known for state interception. Without the keys trust is what it was.
+Certificates in `tls.custom-certifactes` are exempt from the denylist.
+
+Origin: SlothClash 0026, after Citrus 6183f272, 6b5ce5b9 and d3a24184. Unlike there, no Mozilla bundle
+is added: `bundle` is mihomo's embedded one, which CI fills. Where it is empty (F-Droid and local builds)
+`bundle` reads the certificates of the Android system image, without those a user or a device policy
+installed; anywhere else that build refuses it. `cfa/native/snapshot.ParseUnapplied` puts the roots of the
+running config back after another config is only looked at. Tests: `component/ca`, `config`; engine oracle.
+
+### 0048 WebSocket control frame limit
+
+A ping or close frame that claims more than the 125 bytes of RFC 6455 ends the connection; before, the
+claimed length was allocated up front. Origin: Citrus 5b49664c (#218). Tests: `transport/vmess`.
+
+### 0049 UDP listeners do not share a port by accident
+
+On Linux and Android two UDP sockets with SO_REUSEADDR can bind the same port, and the later one takes the
+datagrams, whoever opened it. UDP listeners (`dns.listen`, tproxy) use SO_REUSEPORT, which the kernel
+only grants to sockets of the same user. Origin: Citrus 68cfd08c (#215, Miroshka000). Tests:
+`common/sockopt`, `dns`, `listener/tproxy`.
+
+### 0050 Relay: batched copies through a small buffer
+
+Origin: SlothClash 0038, after Citrus 6c1d881e, d23b8008, 415e7791, 316b3af7, 8c11680f and b00599ab, in the
+form of veles f3d6ddaf. Tests and benchmarks: `common/net`.
+
+### 0051 `fallback-urls` for HTTP providers
+
+A list (or one string) on `proxy-providers` and `rule-providers` of `type: http`, tried in order when
+`url` does not answer. With every address dead the cached file stays in use. These are download addresses
+and have nothing to do with `health-check.url`. The refresh goes through the same route as `url`
+(`proxy:` or the rules). The app's own provider refresh at import (`cfa/native/config.fetchProviders`)
+follows the list as well, and writes a file only when the download is complete.
+
+A mirror that answers 200 with something else counts as an answer; the content fails to parse and the cache
+stays. Origin: legiz-ru/Prizrak-Core 63de05b7 and e10c5622 (GPL-3.0). Tests: `component/resource`,
+`adapter/provider`, `rules/provider`; engine oracle.
+
+### 0052 `min-bytes` and `stall` for url-test and fallback
+
+```yaml
+proxy-groups:
+  - name: Auto
+    type: url-test
+    url: https://example.com/64k.bin   # must return at least min-bytes
+    interval: 300
+    min-bytes: 65536                   # capped at 256 KiB
+    stall: 3000                        # ms without data that count as frozen
+```
+
+Catches a node that passes the latency test and then freezes after the first tens of KiB. Off unless
+`min-bytes` is set. Only the node the group would use is tested, only while the group carries traffic, every
+10 minutes (30 in Background, none in Idle, 0044); after two freezes in a row it is passed over for 30
+minutes. When every live node is marked the marks are ignored.
+
+There is one transfer engine: `adapter/transfer.go`, also behind the transfer test of 0024 / 0025. The
+options follow Rerowros/veles 02c91175 (GPL-3.0), which tests every member. Tests: `adapter`,
+`adapter/outboundgroup`; engine oracle.
+
+### 0053 `/connections/failed`
+
+`GET` returns the last 128 distinct connections whose dial failed (`total`, `connections[]` with
+`metadata`, `chains`, `rule`, `error`, `count`), `DELETE` clears them; the app reads the same list through the
+bridge. In memory only. Inbound users are left out and URLs inside an error are cut to scheme and host.
+After veles `tunnel/statistic/failed.go` (GPL-3.0); own code. Tests: `tunnel/statistic`, `hub/route`.
+
+### 0054 Geodata downloads through the app
+
+`geodata.SetFetcher` hands the download of `geoip.metadb`, `geoip.dat`, `geosite.dat` and `ASN.mmdb` to
+`cfa/native/geofetch`: the configured address, then its mirrors on GitHub and jsDelivr, with progress and
+cancellation. The APK carries no database, so this is how one arrives when a rule first needs it. The
+data is checked (0046, format) before it replaces the file, and the replacement is a rename. Without
+SetFetcher the engine downloads as before. Tests: `component/geodata`, `component/updater`,
+`cfa/native/geofetch`.
+
+### Looked at and left out (2026-12-24)
+
+- QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
+  round trip, and was not measured here.
+- The HTTP/2 flow governor of Prizrak-Core (`transport/xhttp/h2flow.go`): 2400 lines that rewrite flow
+  control inside the TLS stream; no measurement on a phone to justify them.
+- Desync `stable-binding` (Citrus `desync_binding.go`): already in the series (0015-0021). It pools
+  only sessions of `Discord.exe`, so on Android every session uses its own ordinary socket. A pooled
+  session refuses a second destination by design; relaxing the process match needs that solved first.
+
 ## Citrus compatibility suite
 
 Panels that build configs for Citrus (getmikan/Citrus, a mihomo fork) may ship keys vanilla mihomo
@@ -987,7 +1121,7 @@ The only client option beta.4 adds is `fragment-opts` on VLESS, Trojan and AnyTL
 meaning of core patch 0033 (`site-fragment`); the rest of its changes is server-side. The fixtures
 that did not change keep the beta.3 commit b0f91a16 in their headers.
 
-164 cases: 157 `accept`, 4 `unsupported`, 3 `deferred` (with mihomo v1.19.34). Every `accept` holds with the series up to 0039.
+164 cases: 159 `accept`, 4 `unsupported`, 1 `deferred` (with mihomo v1.19.36 and the series up to 0054).
 Every fixture header names the tag commit b0f91a16; the examples there are the same as at the release
 candidate 22da58f1 the suite was first synced to (same counts). `config-tun` now carries the TUN
 `dns-mode` and Windows forwarding comments of that version (comments only, no new key).
@@ -997,7 +1131,7 @@ Citrus `test/interop` `TestMihomoClientCitrusServer` against the v1.0.0-beta.3 r
 
 | Fixture | Outcome | Notes |
 |---|---|---|
-| `config-general` | accept | `geox-sha256` with the example's empty pins ignored, harmless: an empty pin is no pin |
+| `config-general` | accept | `geox-sha256` (0046); the example's empty pins are no pin |
 | `config-tun`, `-sniffer`, `-tunnels`, `-groups` | accept | |
 | `config-dns` | accept | `serve-expired*` read (0014) |
 | `config-proxies` (49 proxies) | accept | placeholders of the example replaced; `vless-xdrive` is 0003 |
@@ -1026,12 +1160,11 @@ Citrus `test/interop` `TestMihomoClientCitrusServer` against the v1.0.0-beta.3 r
 | `citrus-log-format` | unsupported | server-only (stdout log format); ignored |
 | `citrus-trusttunnel-timers` | deferred | needs Citrus' trusttunnel client rework (64970360, eb219944), ~110 lines in a transport ~3000 lines apart from vanilla; HTTP/2 ping / handshake timers only; ignored |
 | `citrus-snell-v6` | accept | vanilla since mihomo v1.19.34, the same code as Citrus b0f91a16 `transport/snell`; the example's `psk: yourpsk` is replaced, v6 needs 12-255 bytes on both. Vanilla also accepts `mode: unsafe-raw` (no PSK, no encryption), which Citrus refuses; ClashFest accepts it with a load-time warning (0039); not in the Citrus docs, so not a case |
-| `citrus-geox-sha256` | deferred | SHA-256 pins of remote geodata (Citrus #155/#156) are ignored; SlothClash 0027 (~670 lines with tests) ports them |
-| `site-security` (`tls.ca-roots`, `tls.ca-denylist`) | deferred | Citrus #161; ignored, so the trust store stays system plus bundle, interception roots included if installed; SlothClash 0026 (~4.7k lines, mostly the Mozilla bundle) ports it |
+| `citrus-geox-sha256` | accept | core patch 0046 |
+| `site-security` (`tls.ca-roots`, `tls.ca-denylist`) | accept | core patch 0047; off unless configured, on by default in Citrus |
 
 Silently ignored by this core: `skip-host-key-check` (harmless), `log-format`,
-`log-timestamp-format`, trusttunnel `ping-interval` / `ping-timeout` / `handshake-timeout`,
-`geox-sha256`, `tls.ca-roots`, `tls.ca-denylist`.
+`log-timestamp-format`, trusttunnel `ping-interval` / `ping-timeout` / `handshake-timeout`.
 
 Not testable by validation, so not in the suite, and not taken by decision: Citrus' X25519MLKEM768 on
 by default, its XHTTP defaults (`x-padding-header`, XMUX `reuse-settings`), `chrome` meaning Chrome

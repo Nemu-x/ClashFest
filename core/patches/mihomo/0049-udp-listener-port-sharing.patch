@@ -1,0 +1,458 @@
+ClashFest core patch 0049: UDP listeners do not share a port by accident.
+From Citrus 68cfd08c (#215, Miroshka000).
+
+On Linux and Android SO_REUSEADDR lets another process bind the port of a UDP
+listener and take its datagrams. The listeners use SO_REUSEPORT instead, which
+the kernel limits to sockets of the same user.
+
+diff --git a/common/sockopt/reuse_common.go b/common/sockopt/reuse_common.go
+index 907697c3..f8c81090 100644
+--- a/common/sockopt/reuse_common.go
++++ b/common/sockopt/reuse_common.go
+@@ -17,6 +17,13 @@ func RawConnReuseaddr(rc syscall.RawConn) (err error) {
+ 	return
+ }
+ 
++// UDPReuseaddr keeps the name mihomo's UDP listeners call after the bind, so
++// that the listeners of each upstream sync get this behavior as they are. It
++// does not set SO_REUSEADDR: on a UDP socket that lets a socket of any user
++// that sets it too bind the port, and one bound to a more specific address
++// (127.0.0.1 over 0.0.0.0) receives the datagrams sent there instead of the
++// listener. It only sets SO_REUSEPORT on Linux (see RawConnReuseport), which
++// shares the port with sockets of the listener's own user.
+ func UDPReuseaddr(c net.PacketConn) error {
+ 	if c, ok := c.(syscall.Conn); ok {
+ 		rc, err := c.SyscallConn()
+@@ -24,7 +31,7 @@ func UDPReuseaddr(c net.PacketConn) error {
+ 			return err
+ 		}
+ 
+-		return RawConnReuseaddr(rc)
++		return RawConnReuseport(rc)
+ 	}
+ 	return nil
+ }
+diff --git a/common/sockopt/reuse_linux_test.go b/common/sockopt/reuse_linux_test.go
+new file mode 100644
+index 00000000..3ab1a581
+--- /dev/null
++++ b/common/sockopt/reuse_linux_test.go
+@@ -0,0 +1,42 @@
++package sockopt_test
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"syscall"
++	"testing"
++
++	"github.com/metacubex/mihomo/common/sockopt"
++	"github.com/metacubex/mihomo/common/sockopt/sockopttest"
++
++	"github.com/stretchr/testify/require"
++)
++
++// listenShared binds a dual-stack UDP listener on a free port and calls
++// UDPReuseaddr on it, as the DNS and the UDP inbounds do after their bind.
++func listenShared(t *testing.T) uint16 {
++	t.Helper()
++	pc, err := net.ListenPacket("udp", "[::]:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = pc.Close() })
++	require.NoError(t, sockopt.UDPReuseaddr(pc))
++	return uint16(pc.LocalAddr().(*net.UDPAddr).Port)
++}
++
++func TestUDPReuseaddrClosedToOtherUsers(t *testing.T) {
++	sockopttest.RequireUDPPortClosedToOtherUsers(t, listenShared(t))
++}
++
++// A socket of the listener's own user binds its port with SO_REUSEPORT: the
++// TProxy replies rely on it when the original destination is that port.
++func TestUDPReuseaddrOpenToSameUser(t *testing.T) {
++	port := listenShared(t)
++	lc := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
++		return sockopt.RawConnReuseport(rc)
++	}}
++	addr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
++	pc, err := lc.ListenPacket(context.Background(), "udp4", addr.String())
++	require.NoError(t, err)
++	require.NoError(t, pc.Close())
++}
+diff --git a/common/sockopt/reuseport_common.go b/common/sockopt/reuseport_common.go
+new file mode 100644
+index 00000000..ea504cd3
+--- /dev/null
++++ b/common/sockopt/reuseport_common.go
+@@ -0,0 +1,20 @@
++package sockopt
++
++import "syscall"
++
++// RawConnReuseport sets SO_REUSEPORT on Linux, where sockets of the same user
++// can then share the port. The TProxy replies need it: a reply binds the
++// original destination, which can be the port of one of our listeners on an
++// address that covers it (DNS on 0.0.0.0:53, a client asking 8.8.8.8:53).
++// Elsewhere it does nothing, as there is no TProxy.
++func RawConnReuseport(rc syscall.RawConn) (err error) {
++	var innerErr error
++	err = rc.Control(func(fd uintptr) {
++		innerErr = reuseportControl(fd)
++	})
++
++	if innerErr != nil {
++		err = innerErr
++	}
++	return
++}
+diff --git a/common/sockopt/reuseport_linux.go b/common/sockopt/reuseport_linux.go
+new file mode 100644
+index 00000000..fc1ec7f2
+--- /dev/null
++++ b/common/sockopt/reuseport_linux.go
+@@ -0,0 +1,7 @@
++package sockopt
++
++import "golang.org/x/sys/unix"
++
++func reuseportControl(fd uintptr) error {
++	return unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
++}
+diff --git a/common/sockopt/reuseport_other.go b/common/sockopt/reuseport_other.go
+new file mode 100644
+index 00000000..aeb1c661
+--- /dev/null
++++ b/common/sockopt/reuseport_other.go
+@@ -0,0 +1,5 @@
++//go:build !linux
++
++package sockopt
++
++func reuseportControl(fd uintptr) error { return nil }
+diff --git a/common/sockopt/sockopttest/bind_linux.go b/common/sockopt/sockopttest/bind_linux.go
+new file mode 100644
+index 00000000..f7679943
+--- /dev/null
++++ b/common/sockopt/sockopttest/bind_linux.go
+@@ -0,0 +1,78 @@
++package sockopttest
++
++import (
++	"fmt"
++	"net/netip"
++	"os"
++	"runtime"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
++)
++
++// otherUID owns the sockets of the other user (nobody on Debian).
++const otherUID = 65534
++
++// RequireUDPPortClosedToOtherUsers checks that a socket of another user cannot
++// bind the UDP port with SO_REUSEADDR and SO_REUSEPORT, neither on the
++// wildcard addresses nor on loopback, the more specific address that would
++// receive the datagrams sent there. It skips the test unless it runs as root.
++func RequireUDPPortClosedToOtherUsers(t *testing.T, port uint16) {
++	t.Helper()
++	if os.Geteuid() != 0 {
++		t.Skip("a socket of another user needs root")
++	}
++	for _, addr := range []netip.Addr{
++		netip.IPv6Unspecified(),
++		netip.IPv4Unspecified(),
++		netip.MustParseAddr("127.0.0.1"),
++		netip.IPv6Loopback(),
++	} {
++		err := bindUDPAsOtherUser(netip.AddrPortFrom(addr, port))
++		require.ErrorIs(t, err, unix.EADDRINUSE, "bind %s as uid %d", addr, otherUID)
++	}
++}
++
++// bindUDPAsOtherUser binds a UDP socket of otherUID to addr with SO_REUSEADDR
++// and SO_REUSEPORT, as a process of that user taking over the port would,
++// closes it and returns the error of the bind.
++//
++// A socket belongs to the fsuid of the thread that creates it, so the socket
++// is made on a locked thread switched to otherUID. The goroutine ends without
++// unlocking it, and the runtime then ends the thread instead of reusing it.
++func bindUDPAsOtherUser(addr netip.AddrPort) error {
++	errc := make(chan error, 1)
++	go func() {
++		runtime.LockOSThread()
++		errc <- bindOnThisThreadAsOtherUser(addr)
++	}()
++	return <-errc
++}
++
++func bindOnThisThreadAsOtherUser(addr netip.AddrPort) error {
++	// setfsuid reports no errors: a call with an invalid uid returns the
++	// fsuid in place, which shows whether the switch happened.
++	_ = unix.Setfsuid(otherUID)
++	if fsuid, _ := unix.SetfsuidRetUid(-1); fsuid != otherUID {
++		return fmt.Errorf("fsuid is %d, not %d: no CAP_SETUID", fsuid, otherUID)
++	}
++
++	family := unix.AF_INET6
++	var sa unix.Sockaddr = &unix.SockaddrInet6{Port: int(addr.Port()), Addr: addr.Addr().As16()}
++	if addr.Addr().Is4() {
++		family = unix.AF_INET
++		sa = &unix.SockaddrInet4{Port: int(addr.Port()), Addr: addr.Addr().As4()}
++	}
++	fd, err := unix.Socket(family, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
++	if err != nil {
++		return err
++	}
++	defer unix.Close(fd)
++	for _, opt := range []int{unix.SO_REUSEADDR, unix.SO_REUSEPORT} {
++		if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, opt, 1); err != nil {
++			return err
++		}
++	}
++	return unix.Bind(fd, sa)
++}
+diff --git a/common/sockopt/sockopttest/doc.go b/common/sockopt/sockopttest/doc.go
+new file mode 100644
+index 00000000..c095f8a5
+--- /dev/null
++++ b/common/sockopt/sockopttest/doc.go
+@@ -0,0 +1,3 @@
++// Package sockopttest checks that the port of a listener stays closed to the
++// sockets of another local user.
++package sockopttest
+diff --git a/dns/server.go b/dns/server.go
+index d476c297..7be82324 100644
+--- a/dns/server.go
++++ b/dns/server.go
+@@ -100,16 +100,12 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ 	server = &Server{service: service}
+ 
+ 	go func() {
+-		p, err := lc.ListenPacket(context.Background(), "udp", addr)
++		p, err := listenUDP(lc, addr)
+ 		if err != nil {
+ 			log.Errorln("Start DNS server(UDP) error: %s", err.Error())
+ 			return
+ 		}
+ 
+-		if err := sockopt.UDPReuseaddr(p); err != nil {
+-			log.Warnln("Failed to Reuse UDP Address: %s", err)
+-		}
+-
+ 		log.Infoln("DNS server(UDP) listening at: %s", p.LocalAddr().String())
+ 		server.udpServer = &D.Server{Addr: addr, PacketConn: p, Handler: server.UDPHandler()}
+ 		_ = server.udpServer.ActivateAndServe()
+@@ -128,3 +124,18 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ 	}()
+ 
+ }
++
++// listenUDP binds the UDP socket of the listener. It stands apart from
++// ReCreateServer so that a test can check this socket without the global
++// server, whose fields the serving goroutines set.
++func listenUDP(lc C.InboundListenConfig, addr string) (net.PacketConn, error) {
++	p, err := lc.ListenPacket(context.Background(), "udp", addr)
++	if err != nil {
++		return nil, err
++	}
++
++	if err := sockopt.UDPReuseaddr(p); err != nil {
++		log.Warnln("Failed to Reuse UDP Address: %s", err)
++	}
++	return p, nil
++}
+diff --git a/dns/server_linux_test.go b/dns/server_linux_test.go
+new file mode 100644
+index 00000000..b1172063
+--- /dev/null
++++ b/dns/server_linux_test.go
+@@ -0,0 +1,21 @@
++package dns
++
++import (
++	"net"
++	"testing"
++
++	"github.com/metacubex/mihomo/adapter/inbound"
++	"github.com/metacubex/mihomo/common/sockopt/sockopttest"
++
++	"github.com/stretchr/testify/require"
++)
++
++// No process of another user can bind the UDP port of the DNS listener. While
++// the listener carried SO_REUSEADDR, one bound to 127.0.0.1 beside the
++// listener on [::] received every query sent to 127.0.0.1 and could answer it.
++func TestListenUDPClosedToOtherUsers(t *testing.T) {
++	p, err := listenUDP(inbound.NewListenConfig(), "[::]:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = p.Close() })
++	sockopttest.RequireUDPPortClosedToOtherUsers(t, uint16(p.LocalAddr().(*net.UDPAddr).Port))
++}
+diff --git a/listener/tproxy/setsockopt_linux.go b/listener/tproxy/setsockopt_linux.go
+index 9189f115..9fe1b967 100644
+--- a/listener/tproxy/setsockopt_linux.go
++++ b/listener/tproxy/setsockopt_linux.go
+@@ -18,12 +18,11 @@ func setsockopt(rc syscall.RawConn, addr string) error {
+ 		isIPv6 = false
+ 	}
+ 
++	// No SO_REUSEADDR (see sockopt.UDPReuseaddr): the UDP listener shares its
++	// port through sockopt.RawConnReuseport, and Go sets it on the TCP
++	// listener before the bind.
+ 	rc.Control(func(fd uintptr) {
+-		err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+-
+-		if err == nil {
+-			err = syscall.SetsockoptInt(int(fd), syscall.SOL_IP, syscall.IP_TRANSPARENT, 1)
+-		}
++		err = syscall.SetsockoptInt(int(fd), syscall.SOL_IP, syscall.IP_TRANSPARENT, 1)
+ 		if err == nil && isIPv6 {
+ 			err = syscall.SetsockoptInt(int(fd), syscall.SOL_IPV6, IPV6_TRANSPARENT, 1)
+ 		}
+diff --git a/listener/tproxy/udp.go b/listener/tproxy/udp.go
+index fbc98f69..69429421 100644
+--- a/listener/tproxy/udp.go
++++ b/listener/tproxy/udp.go
+@@ -6,7 +6,9 @@ import (
+ 
+ 	"github.com/metacubex/mihomo/adapter/inbound"
+ 	"github.com/metacubex/mihomo/common/pool"
++	"github.com/metacubex/mihomo/common/sockopt"
+ 	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/log"
+ 	"github.com/metacubex/mihomo/transport/socks5"
+ 
+ 	"golang.org/x/exp/slices"
+@@ -63,6 +65,10 @@ func NewUDP(addr string, tunnel C.Tunnel, additions ...inbound.Addition) (*UDPLi
+ 		return nil, err
+ 	}
+ 
++	if err := sockopt.RawConnReuseport(rc); err != nil {
++		log.Warnln("Failed to Reuse UDP Address: %s", err)
++	}
++
+ 	go func() {
+ 		oob := make([]byte, 1024)
+ 		for {
+diff --git a/listener/tproxy/udp_linux.go b/listener/tproxy/udp_linux.go
+index c96d4cc7..573a27a1 100644
+--- a/listener/tproxy/udp_linux.go
++++ b/listener/tproxy/udp_linux.go
+@@ -3,6 +3,7 @@
+ package tproxy
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"net"
+ 	"net/netip"
+@@ -50,7 +51,22 @@ func dialUDP(network string, lAddr, rAddr netip.AddrPort) (uc *net.UDPConn, err
+ 		return nil, err
+ 	}
+ 
+-	if err = syscall.Bind(fd, lSockAddr); err != nil {
++	err = syscall.Bind(fd, lSockAddr)
++	if errors.Is(err, syscall.EADDRINUSE) {
++		// lAddr can be the port of one of our UDP listeners on an address
++		// that covers it (DNS on 0.0.0.0:53, a client asking 8.8.8.8:53),
++		// and they share their port with sockets of the same user through
++		// SO_REUSEPORT. It is set on this retry alone: the replies that set
++		// it join one reuseport group per destination, and kernels without
++		// the 2019 fix "udp: correct reuseport selection with connected
++		// sockets" can hand the datagram of one client to the reply socket
++		// of another.
++		if err = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, unix.SO_REUSEPORT, 1); err != nil {
++			return nil, err
++		}
++		err = syscall.Bind(fd, lSockAddr)
++	}
++	if err != nil {
+ 		return nil, err
+ 	}
+ 
+diff --git a/listener/tproxy/udp_linux_test.go b/listener/tproxy/udp_linux_test.go
+new file mode 100644
+index 00000000..099d550e
+--- /dev/null
++++ b/listener/tproxy/udp_linux_test.go
+@@ -0,0 +1,77 @@
++package tproxy
++
++import (
++	"fmt"
++	"net"
++	"net/netip"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/common/sockopt"
++	"github.com/metacubex/mihomo/common/sockopt/sockopttest"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The TProxy UDP listener no longer sets SO_REUSEADDR: a socket of another user
++// on a more specific address of its port would win the TPROXY socket lookup,
++// and TPROXY drops what it would assign to that non-transparent socket.
++func TestNewUDPClosedToOtherUsers(t *testing.T) {
++	if os.Geteuid() != 0 {
++		t.Skip("IP_TRANSPARENT needs root")
++	}
++	l, err := NewUDP("[::]:0", nil)
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = l.Close() })
++	sockopttest.RequireUDPPortClosedToOtherUsers(t, uint16(l.packetConn.LocalAddr().(*net.UDPAddr).Port))
++}
++
++// The reply to a client that asked another host on the port of one of our UDP
++// listeners (DNS on 0.0.0.0:53, a client asking 8.8.8.8:53) binds that host's
++// address, and with two such clients each reply socket gets only the
++// datagrams of its own client.
++func TestDialUDPOnPortOfOwnListener(t *testing.T) {
++	if os.Geteuid() != 0 {
++		t.Skip("IP_TRANSPARENT needs root")
++	}
++	listener, err := net.ListenPacket("udp4", "0.0.0.0:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = listener.Close() })
++	require.NoError(t, sockopt.UDPReuseaddr(listener))
++	// The host the clients asked: 127.0.0.2 is local, so no TProxy routes are needed.
++	origDst := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 2}), uint16(listener.LocalAddr().(*net.UDPAddr).Port))
++
++	clients := make([]*net.UDPConn, 2)
++	replies := make([]*net.UDPConn, len(clients))
++	for i := range clients {
++		clients[i], err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++		require.NoError(t, err)
++		t.Cleanup(func() { _ = clients[i].Close() })
++		replies[i], err = dialUDP("udp", origDst, clients[i].LocalAddr().(*net.UDPAddr).AddrPort())
++		require.NoError(t, err, "reply to client %d", i)
++		t.Cleanup(func() { _ = replies[i].Close() })
++	}
++
++	for i, client := range clients {
++		answer := fmt.Sprintf("answer %d", i)
++		_, err = replies[i].Write([]byte(answer))
++		require.NoError(t, err)
++		require.Equal(t, answer, readFrom(t, client, origDst))
++
++		query := fmt.Sprintf("query %d", i)
++		_, err = client.WriteToUDPAddrPort([]byte(query), origDst)
++		require.NoError(t, err)
++		require.Equal(t, query, readFrom(t, replies[i], client.LocalAddr().(*net.UDPAddr).AddrPort()))
++	}
++}
++
++func readFrom(t *testing.T, c *net.UDPConn, from netip.AddrPort) string {
++	t.Helper()
++	require.NoError(t, c.SetReadDeadline(time.Now().Add(5*time.Second)))
++	buf := make([]byte, 64)
++	n, got, err := c.ReadFromUDPAddrPort(buf)
++	require.NoError(t, err)
++	require.Equal(t, from, got)
++	return string(buf[:n])
++}

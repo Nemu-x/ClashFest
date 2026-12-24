@@ -1,0 +1,414 @@
+ClashFest core patch 0045: fingerprint policy (Compatibility / Modern).
+The Modern mapping follows Citrus #228 (getmikan) and SlothClash; own code.
+
+In Modern the generic names chrome and firefox (and their Xray spellings
+hellochrome_auto, hellofirefox_auto) mean the newest ClientHello verified in
+this series (Chrome 155, Firefox 160). Versioned names, random and randomized
+mean the same in both policies, and a proxy without client-fingerprint and
+without REALITY still gets none. The core default is Compatibility.
+
+diff --git a/component/tls/fingerprint_policy.go b/component/tls/fingerprint_policy.go
+new file mode 100644
+index 00000000..cd38be28
+--- /dev/null
++++ b/component/tls/fingerprint_policy.go
+@@ -0,0 +1,118 @@
++package tls
++
++import (
++	"strings"
++	"sync/atomic"
++
++	"github.com/metacubex/mihomo/log"
++
++	utls "github.com/metacubex/utls"
++)
++
++// FingerprintPolicy decides what the generic client-fingerprint names mean.
++// The profiles themselves are always available under their versioned names
++// (chrome155, chrome133, firefox160, ...), which no policy touches.
++type FingerprintPolicy int32
++
++const (
++	// FingerprintCompat keeps mihomo's meaning: chrome is Chrome 133 and
++	// firefox is Firefox 148, whatever utls calls its Auto hellos.
++	FingerprintCompat FingerprintPolicy = iota
++	// FingerprintModern sends the current browser's hello for them.
++	FingerprintModern
++)
++
++func (p FingerprintPolicy) String() string {
++	if p == FingerprintModern {
++		return "modern"
++	}
++	return "compatibility"
++}
++
++// fingerprintAuto is the name for "the latest browser hello this core has and
++// was checked with", under either policy: it is not an alias mihomo knows, so
++// there is no older meaning to keep.
++const fingerprintAuto = "auto"
++
++// The verified current profiles: the hello of each is compared byte for byte
++// with browser captures in chrome155_test.go and firefox160_test.go. A newer
++// profile goes here only together with such a test.
++var (
++	modernChrome  = HelloChrome155
++	modernFirefox = HelloFirefox160
++)
++
++// modernFingerprints are the generic names the Modern policy moves. Only the
++// browsers this core has a newer verified profile for are here: safari, ios,
++// edge, android, 360 and qq keep the hello of utls, and random and randomized
++// are choices of their own.
++var modernFingerprints = map[string]UClientHelloID{
++	"chrome":            modernChrome,
++	"hellochrome_auto":  modernChrome,
++	"firefox":           modernFirefox,
++	"hellofirefox_auto": modernFirefox,
++}
++
++var fingerprintPolicy atomic.Int32
++
++// SetFingerprintPolicy switches the policy for the handshakes that follow.
++// A name resolved when a config is parsed (mlkem-client-fingerprint, restls)
++// keeps what it resolved to, so a host sets the policy before it loads one.
++func SetFingerprintPolicy(policy FingerprintPolicy) {
++	if policy != FingerprintModern {
++		policy = FingerprintCompat
++	}
++	if FingerprintPolicy(fingerprintPolicy.Swap(int32(policy))) != policy {
++		log.Infoln("[TLS] fingerprint policy %s: chrome is %s, firefox is %s, auto is %s", policy,
++			EffectiveFingerprint("chrome"), EffectiveFingerprint("firefox"), EffectiveFingerprint(fingerprintAuto))
++	}
++}
++
++func GetFingerprintPolicy() FingerprintPolicy {
++	return FingerprintPolicy(fingerprintPolicy.Load())
++}
++
++// namedFingerprint resolves a lower-case client-fingerprint other than random.
++func namedFingerprint(name string) (UClientHelloID, bool) {
++	if name == fingerprintAuto {
++		return modernChrome, true
++	}
++	if GetFingerprintPolicy() == FingerprintModern {
++		if fingerprint, ok := modernFingerprints[name]; ok {
++			return fingerprint, true
++		}
++	}
++	fingerprint, ok := fingerprints[name]
++	return fingerprint, ok
++}
++
++// chromeFingerprint is what "chrome" means now: the hello REALITY borrows for
++// a fingerprint that cannot offer X25519MLKEM768.
++func chromeFingerprint() UClientHelloID {
++	fingerprint, _ := namedFingerprint("chrome")
++	return fingerprint
++}
++
++// EffectiveFingerprint names the hello that client-fingerprint name sends now,
++// as "chrome 155": the profile it resolves to, not the alias. It is empty when
++// the name means no uTLS or is unknown. REALITY may still replace a hello
++// without the hybrid key share when the server needs one (0002, 0023).
++func EffectiveFingerprint(name string) string {
++	name = strings.ToLower(name)
++	var fingerprint UClientHelloID
++	switch name {
++	case "", "none", "unsafe", "hellogolang":
++		return ""
++	case "random":
++		fingerprint = randomFingerprint()
++	default:
++		var ok bool
++		if fingerprint, ok = namedFingerprint(name); !ok {
++			return ""
++		}
++	}
++	if fingerprint.Client == utls.HelloRandomized.Client {
++		return "randomized"
++	}
++	return strings.ToLower(fingerprint.Client) + " " + fingerprint.Version
++}
+diff --git a/component/tls/fingerprint_policy_test.go b/component/tls/fingerprint_policy_test.go
+new file mode 100644
+index 00000000..728f2115
+--- /dev/null
++++ b/component/tls/fingerprint_policy_test.go
+@@ -0,0 +1,244 @@
++package tls
++
++// ClashFest core patch 0045 tests.
++
++import (
++	"crypto/ecdh"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"io"
++	"math/big"
++	"net"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	utls "github.com/metacubex/utls"
++)
++
++func withPolicy(t *testing.T, policy FingerprintPolicy) {
++	t.Helper()
++	old := GetFingerprintPolicy()
++	SetFingerprintPolicy(policy)
++	t.Cleanup(func() { SetFingerprintPolicy(old) })
++}
++
++// The policy is judged by the hello on the wire: a generic name must send
++// byte-shape-identical hellos to the pinned profile it claims to be, and the
++// pinned profiles themselves are compared with browser captures elsewhere.
++func TestFingerprintPolicyOnTheWire(t *testing.T) {
++	const host = "www.example.com"
++	for _, tc := range []struct {
++		policy     FingerprintPolicy
++		name, same string
++		notSame    string
++	}{
++		{FingerprintModern, "chrome", "chrome155", "chrome133"},
++		{FingerprintModern, "Chrome", "chrome155", "chrome133"},
++		{FingerprintModern, "HelloChrome_Auto", "chrome155", "chrome133"},
++		{FingerprintModern, "firefox", "firefox160", "chrome155"},
++		{FingerprintModern, "hellofirefox_auto", "firefox160", "chrome155"},
++		{FingerprintModern, "auto", "chrome155", "chrome133"},
++		// pinned names mean what they say
++		{FingerprintModern, "chrome133", "chrome133", "chrome155"},
++		{FingerprintModern, "hellochrome_133", "chrome133", "chrome155"},
++		{FingerprintModern, "chrome120", "hellochrome_120", "chrome155"},
++		{FingerprintModern, "firefox120", "hellofirefox_120", "firefox160"},
++
++		{FingerprintCompat, "chrome", "chrome133", "chrome155"},
++		{FingerprintCompat, "hellochrome_auto", "chrome133", "chrome155"},
++		{FingerprintCompat, "firefox", "hellofirefox_auto", "firefox160"},
++		{FingerprintCompat, "auto", "chrome155", "chrome133"},
++	} {
++		t.Run(tc.policy.String()+"/"+tc.name, func(t *testing.T) {
++			withPolicy(t, tc.policy)
++			got := buildRawClientHello(t, tc.name, host)
++			if !sameHelloShape(t, got, buildRawClientHello(t, tc.same, host)) {
++				t.Errorf("%s does not send the hello of %s", tc.name, tc.same)
++			}
++			if sameHelloShape(t, got, buildRawClientHello(t, tc.notSame, host)) {
++				t.Errorf("%s sends the hello of %s", tc.name, tc.notSame)
++			}
++		})
++	}
++}
++
++// Every name the policy does not own resolves to the same profile under both.
++func TestFingerprintPolicyLeavesOtherNames(t *testing.T) {
++	for name, id := range fingerprints {
++		if _, moved := modernFingerprints[name]; moved || name == "random" {
++			continue
++		}
++		for _, policy := range []FingerprintPolicy{FingerprintCompat, FingerprintModern} {
++			withPolicy(t, policy)
++			if got, ok := GetFingerprint(name); !ok || got != id {
++				t.Errorf("%s: %s resolves to %v", policy, name, got)
++			}
++		}
++	}
++	withPolicy(t, FingerprintCompat)
++	random, _ := GetFingerprint("random")
++	SetFingerprintPolicy(FingerprintModern)
++	if again, _ := GetFingerprint("random"); again != random {
++		t.Error("random is one pick per process, whatever the policy")
++	}
++	for _, name := range []string{"", "none", "unsafe", "hellogolang", "chrome999"} {
++		if _, ok := GetFingerprint(name); ok {
++			t.Errorf("%q turned uTLS on", name)
++		}
++	}
++}
++
++func TestEffectiveFingerprint(t *testing.T) {
++	for _, tc := range []struct {
++		policy     FingerprintPolicy
++		name, want string
++	}{
++		{FingerprintModern, "chrome", "chrome 155"},
++		{FingerprintModern, "firefox", "firefox 160"},
++		{FingerprintModern, "auto", "chrome 155"},
++		{FingerprintModern, "chrome133", "chrome 133"},
++		{FingerprintCompat, "chrome", "chrome 133"},
++		{FingerprintCompat, "firefox", "firefox 148"},
++		{FingerprintCompat, "auto", "chrome 155"},
++		{FingerprintCompat, "randomized", "randomized"},
++		{FingerprintModern, "none", ""},
++		{FingerprintModern, "", ""},
++		{FingerprintModern, "chrome999", ""},
++	} {
++		withPolicy(t, tc.policy)
++		if got := EffectiveFingerprint(tc.name); got != tc.want {
++			t.Errorf("%s: effective %q = %q, want %q", tc.policy, tc.name, got, tc.want)
++		}
++	}
++	if EffectiveFingerprint("random") == "" {
++		t.Error("random has an effective fingerprint")
++	}
++}
++
++// REALITY under the policy: chrome passes the key-share gate of current Xray
++// with ML-KEM and has no hybrid share without it, and a fingerprint that
++// cannot offer the share borrows the chrome the policy names.
++func TestFingerprintPolicyReality(t *testing.T) {
++	key, err := ecdh.X25519().GenerateKey(rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer SetRealityMLKEMPolicy(RealityMLKEMAuto)
++	config := &RealityConfig{PublicKey: key.PublicKey()}
++	isChrome155 := func(raw []byte) bool {
++		_, ok := parseClientHello(t, raw).extensions[extensionTrustAnchors]
++		return ok
++	}
++	for _, policy := range []FingerprintPolicy{FingerprintCompat, FingerprintModern} {
++		withPolicy(t, policy)
++		for _, name := range []string{"chrome", "edge", "firefox"} {
++			id, _ := GetFingerprint(name)
++			for _, mlkem := range []RealityMLKEMPolicy{RealityMLKEMOn, RealityMLKEMOff} {
++				SetRealityMLKEMPolicy(mlkem)
++				hello := captureRealityHello(t, id, config)
++				if _, ok := xrayAcceptsKeyShares(hello.KeyShares); ok != (mlkem == RealityMLKEMOn) {
++					t.Errorf("%s %s, ML-KEM policy %d: hybrid gate = %v", policy, name, mlkem, ok)
++				}
++				chrome := name == "chrome" || (name == "edge" && mlkem == RealityMLKEMOn)
++				if want := chrome && policy == FingerprintModern; isChrome155(hello.Raw) != want {
++					t.Errorf("%s %s, ML-KEM policy %d: chrome 155 hello = %v, want %v", policy, name, mlkem, !want, want)
++				}
++			}
++		}
++	}
++}
++
++// The modern hellos complete ordinary TLS handshakes, 1.3 and 1.2, plain and
++// with the ALPN rewrite of the WebSocket transport.
++func TestFingerprintPolicyHandshake(t *testing.T) {
++	withPolicy(t, FingerprintModern)
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"example.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
++		for _, name := range []string{"chrome", "firefox", "auto"} {
++			for _, websocket := range []bool{false, true} {
++				ln, err := net.Listen("tcp", "127.0.0.1:0")
++				if err != nil {
++					t.Fatal(err)
++				}
++				client, err := net.Dial("tcp", ln.Addr().String())
++				if err != nil {
++					t.Fatal(err)
++				}
++				deadline := time.Now().Add(5 * time.Second)
++				_ = client.SetDeadline(deadline)
++				go func() {
++					server, err := ln.Accept()
++					if err != nil {
++						return
++					}
++					defer server.Close()
++					_ = server.SetDeadline(deadline)
++					conn := tls.Server(server, &tls.Config{
++						Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
++						MaxVersion:   version, NextProtos: []string{"h2", "http/1.1"},
++					})
++					if conn.Handshake() == nil {
++						_, _ = conn.Write([]byte(conn.ConnectionState().NegotiatedProtocol + "\n"))
++					}
++				}()
++				id, _ := GetFingerprint(name)
++				config := &utls.Config{ServerName: "example.com", InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}}
++				conn := UClient(client, config, id)
++				want := "h2"
++				if websocket {
++					want = "http/1.1"
++					if err := BuildWebsocketHandshakeState(conn, config); err != nil {
++						t.Fatal(err)
++					}
++				}
++				if err := conn.Handshake(); err != nil {
++					t.Errorf("%s, TLS %04x, websocket %v: %v", name, version, websocket, err)
++				} else {
++					buf := make([]byte, len(want)+1)
++					if _, err := io.ReadFull(conn, buf); err != nil || strings.TrimSpace(string(buf)) != want {
++						t.Errorf("%s, TLS %04x, websocket %v: ALPN %q (%v), want %q", name, version, websocket, buf, err, want)
++					}
++				}
++				_ = client.Close()
++				_ = ln.Close()
++			}
++		}
++	}
++}
++
++// For -race: the policy may change while proxies dial.
++func TestFingerprintPolicyConcurrent(t *testing.T) {
++	withPolicy(t, FingerprintCompat)
++	var wg sync.WaitGroup
++	for i := 0; i < 4; i++ {
++		wg.Add(2)
++		go func(i int) {
++			defer wg.Done()
++			for j := 0; j < 100; j++ {
++				SetFingerprintPolicy(FingerprintPolicy((i + j) % 2))
++			}
++		}(i)
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 100; j++ {
++				if id, ok := GetFingerprint("chrome"); !ok || (id != utls.HelloChrome_133 && id != HelloChrome155) {
++					t.Errorf("chrome resolved to %v", id)
++				}
++			}
++		}()
++	}
++	wg.Wait()
++}
+diff --git a/component/tls/reality.go b/component/tls/reality.go
+index 841906a8..3164da75 100644
+--- a/component/tls/reality.go
++++ b/component/tls/reality.go
+@@ -317,9 +317,9 @@ func GetRealityConn(ctx context.Context, conn net.Conn, fingerprint UClientHello
+ 			// The whole ID is compared (core patch 0027): chrome120 and the
+ 			// other old chrome parrots share the Client name with chrome but
+ 			// have no hybrid share.
+-			if fingerprint != utls.HelloChrome_Auto {
++			if chrome := chromeFingerprint(); fingerprint != chrome {
+ 				log.Debugln("REALITY %v: %s fingerprint has no X25519MLKEM768 share, using chrome", conn.RemoteAddr(), fingerprint.Client)
+-				fingerprint = utls.HelloChrome_Auto
++				fingerprint = chrome
+ 				pqHello = nil
+ 				continue
+ 			}
+diff --git a/component/tls/utls.go b/component/tls/utls.go
+index aa2e6de5..a37c8454 100644
+--- a/component/tls/utls.go
++++ b/component/tls/utls.go
+@@ -53,8 +53,8 @@ func GetFingerprint(clientFingerprint string) (UClientHelloID, bool) {
+ 		return fingerprint, true
+ 	}
+ 
+-	if fingerprint, ok := fingerprints[clientFingerprint]; ok {
+-		log.Debugln("use specified fingerprint:%s", fingerprint.Client)
++	if fingerprint, ok := namedFingerprint(clientFingerprint); ok { // fingerprint policy, ClashFest core patch 0045
++		log.Debugln("use specified fingerprint:%s %s", fingerprint.Client, fingerprint.Version)
+ 		return fingerprint, true
+ 	} else {
+ 		log.Warnln("wrong clientFingerprint:%s", clientFingerprint)

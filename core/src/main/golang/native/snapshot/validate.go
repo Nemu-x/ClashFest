@@ -3,6 +3,7 @@ package snapshot
 import (
 	"io"
 
+	"github.com/metacubex/mihomo/component/ca"
 	"github.com/metacubex/mihomo/config"
 
 	// config.ParseRawConfig declares temporaryUpdateGeneral via go:linkname;
@@ -51,7 +52,18 @@ func ValidateBytes(data []byte) string {
 func parseReadOnly(rawCfg *config.RawConfig) (*config.Config, error) {
 	rawCfg.Profile.StoreFakeIP = false
 	rawCfg.Profile.StoreSelected = false
-	return config.ParseRawConfig(rawCfg)
+	return ParseUnapplied(rawCfg)
+}
+
+// ParseUnapplied is config.ParseRawConfig for a config that is only looked at.
+// A config with tls.ca-roots or tls.ca-denylist installs its root pool while it
+// is parsed (core patch 0047), and the config that is running needs its own
+// back.
+func ParseUnapplied(rawCfg *config.RawConfig) (*config.Config, error) {
+	running := ca.CurrentRoots()
+	cfg, err := config.ParseRawConfig(rawCfg)
+	ca.SwapRoots(running)
+	return cfg, err
 }
 
 // closeProviders mirrors cfa/native/config.destroyProviders but lives here to

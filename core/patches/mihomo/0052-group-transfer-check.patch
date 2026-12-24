@@ -1,0 +1,1144 @@
+ClashFest core patch 0052: min-bytes and stall for url-test and fallback.
+The options follow veles 02c91175 (Rerowros, GPL-3.0); own implementation on
+the transfer engine of 0024 / 0025, which moves from hub/route to adapter so
+that there is one engine for both.
+
+Catches nodes that answer a latency test and then freeze after some KiB. Off
+unless configured. Only the node in use is checked, only while the group is
+used, at most 256 KiB every 10 minutes (30 in Background, none in Idle, 0044).
+
+diff --git a/adapter/outboundgroup/fallback.go b/adapter/outboundgroup/fallback.go
+index 98aaf20a..dc39228b 100644
+--- a/adapter/outboundgroup/fallback.go
++++ b/adapter/outboundgroup/fallback.go
+@@ -21,6 +21,7 @@ type Fallback struct {
+ 	testUrl        string
+ 	selected       string
+ 	expectedStatus string
++	transfer       *transferCheck // ClashFest core patch 0052
+ }
+ 
+ func (f *Fallback) Now() string {
+@@ -103,7 +104,18 @@ func (f *Fallback) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
+ }
+ 
+ func (f *Fallback) findAliveProxy(touch bool) C.Proxy {
++	proxy := f.firstAliveProxy(touch)
++	if touch && f.transfer != nil && f.selected == "" {
++		f.transfer.verify(proxy, func() C.Proxy { return f.firstAliveProxy(false) }, func() []C.Proxy { return f.GetProxies(false) }, func() {})
++	}
++	return proxy
++}
++
++func (f *Fallback) firstAliveProxy(touch bool) C.Proxy {
+ 	proxies := f.GetProxies(touch)
++	if f.selected == "" {
++		proxies = f.transfer.usable(proxies, f.testUrl)
++	}
+ 	for _, proxy := range proxies {
+ 		if len(f.selected) == 0 {
+ 			if proxy.AliveForTestUrl(f.testUrl) {
+@@ -177,5 +189,6 @@ func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyF
+ 		disableUDP:     option.DisableUDP,
+ 		testUrl:        option.URL,
+ 		expectedStatus: option.ExpectedStatus,
++		transfer:       newTransferCheck(option, providers),
+ 	}, nil
+ }
+diff --git a/adapter/outboundgroup/parser.go b/adapter/outboundgroup/parser.go
+index b5e0ca0f..30525024 100644
+--- a/adapter/outboundgroup/parser.go
++++ b/adapter/outboundgroup/parser.go
+@@ -43,6 +43,11 @@ type GroupCommonOption struct {
+ 	IncludeAllProviders bool     `group:"include-all-providers,omitempty"`
+ 	Hidden              bool     `group:"hidden,omitempty"`
+ 	Icon                string   `group:"icon,omitempty"`
++
++	// ClashFest core patch 0052, see transfer.go; Stall is in milliseconds
++	MinBytes int64 `group:"min-bytes,omitempty"`
++	Stall    int   `group:"stall,omitempty"`
++	transfer *transferOption `group:"-"`
+ }
+ 
+ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, providersMap map[string]P.ProxyProvider, AllProxies []string, AllProviders []string) (ProxyGroup, error) {
+@@ -84,6 +89,9 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
+ 
+ 	providers := []P.ProxyProvider{}
+ 
++	// before the url is defaulted: the check needs one of the group's own
++	groupOption.transfer = parseTransferOption(groupOption)
++
+ 	if groupOption.IncludeAll {
+ 		groupOption.IncludeAllProviders = true
+ 		groupOption.IncludeAllProxies = true
+diff --git a/adapter/outboundgroup/transfer.go b/adapter/outboundgroup/transfer.go
+new file mode 100644
+index 00000000..34fb1b23
+--- /dev/null
++++ b/adapter/outboundgroup/transfer.go
+@@ -0,0 +1,319 @@
++package outboundgroup
++
++// ClashFest core patch 0052: an optional transfer check of url-test and
++// fallback groups (`min-bytes`, `stall`).
++//
++// The delay test passes as soon as the response headers arrive. Some networks
++// let a TLS connection through and then freeze it after the first tens of
++// kilobytes, so a group can keep choosing a node nothing loads through. With
++// min-bytes the node a group is about to use also has to deliver that much of
++// the group's url.
++//
++// The delay test still decides who is alive and who is fastest. The transfer
++// check only looks at the node the group would pick, not at every member, and
++// only while something uses the group, so a check costs min-bytes once per
++// transferInterval instead of min-bytes per node. A node that froze twice in a
++// row is passed over until a later test of it passes; when every live node is
++// marked, the marks are ignored, so the check can never leave a group worse
++// off than without it.
++//
++// The options are those of Rerowros/veles (GPL-3.0, commit 02c9117,
++// adapter/outboundgroup/parser.go), which runs the test on every member in the
++// provider's health check; the check of the chosen node only is ClashFest's.
++
++import (
++	"context"
++	"errors"
++	"net/url"
++	"sync"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/powersave"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++	"github.com/metacubex/mihomo/log"
++)
++
++const (
++	// transferGroupMaxBytes caps min-bytes: the check runs on its own, on
++	// connections that may be metered.
++	transferGroupMaxBytes = 256 << 10
++	// transferInterval is how long a passed check counts while the device is in
++	// use, transferBackgroundInterval with the screen off. In powersave.Idle no
++	// check starts.
++	transferInterval           = 10 * time.Minute
++	transferBackgroundInterval = 30 * time.Minute
++	// transferRetryBad is how long a marked node waits for its next test.
++	transferRetryBad = 30 * time.Minute
++	// transferRoundTests bounds the tests one round may run.
++	transferRoundTests = 6
++)
++
++type transferOption struct {
++	minBytes int64
++	stall    time.Duration
++}
++
++type transferVerdict struct {
++	bad bool
++	at  time.Time
++}
++
++// transferCheck is the transfer check of one group; nil when it has none.
++type transferCheck struct {
++	name     string
++	target   *url.URL
++	expected utils.IntRanges[uint16]
++	option   transferOption
++	timeout  time.Duration
++	ctx      context.Context // ends with the group's providers
++
++	mu       sync.Mutex
++	running  bool
++	verdicts map[string]transferVerdict
++
++	// replaced in tests
++	test func(ctx context.Context, p C.Proxy) error
++	now  func() time.Time
++}
++
++// parseTransferOption reads min-bytes and stall. A value that cannot work turns
++// the check off with a warning: the group itself is still valid.
++func parseTransferOption(option GroupCommonOption) *transferOption {
++	if option.MinBytes == 0 {
++		return nil
++	}
++	off := func(reason string) *transferOption {
++		log.Warnln("Proxy group [%s]: %s, the transfer check is off", option.Name, reason)
++		return nil
++	}
++	if option.Type != "url-test" && option.Type != "fallback" {
++		return off("min-bytes is for url-test and fallback groups")
++	}
++	if option.MinBytes < 0 {
++		return off("min-bytes is negative")
++	}
++	// not the default url: generate_204 has no body
++	if u, err := url.Parse(option.URL); err != nil || u.Scheme != "https" || u.Hostname() == "" {
++		return off("min-bytes needs an https url of the group's own")
++	}
++	out := &transferOption{minBytes: option.MinBytes, stall: adapter.TransferDefaultStall}
++	if out.minBytes > transferGroupMaxBytes {
++		log.Warnln("Proxy group [%s]: min-bytes %d is lowered to %d", option.Name, out.minBytes, transferGroupMaxBytes)
++		out.minBytes = transferGroupMaxBytes
++	}
++	if option.Stall != 0 {
++		out.stall = time.Duration(option.Stall) * time.Millisecond
++		if out.stall < adapter.TransferMinStall {
++			out.stall = adapter.TransferMinStall
++		}
++	}
++	return out
++}
++
++func newTransferCheck(option GroupCommonOption, providers []P.ProxyProvider) *transferCheck {
++	if option.transfer == nil {
++		return nil
++	}
++	target, err := url.Parse(option.URL)
++	if err != nil {
++		return nil
++	}
++	expected, _ := utils.NewUnsignedRanges[uint16](option.ExpectedStatus)
++	timeout := time.Duration(option.TestTimeout) * time.Millisecond
++	if timeout <= 0 {
++		timeout = 5 * time.Second
++	}
++	t := &transferCheck{
++		name:     option.Name,
++		target:   target,
++		expected: expected,
++		option:   *option.transfer,
++		// room for the stall after a slow handshake, so that a frozen body is
++		// seen as a stall and not as a timeout
++		timeout:  timeout + option.transfer.stall,
++		ctx:      context.Background(),
++		verdicts: map[string]transferVerdict{},
++		now:      time.Now,
++	}
++	for _, pd := range providers {
++		if p, ok := pd.(interface{ Context() context.Context }); ok {
++			t.ctx = p.Context()
++			break
++		}
++	}
++	t.test = func(ctx context.Context, p C.Proxy) error {
++		_, err := adapter.ProxyTransfer(ctx, p, t.target, t.expected, t.option.minBytes, t.option.minBytes, t.option.stall)
++		return err
++	}
++	return t
++}
++
++// usable returns proxies without the marked ones, or all of them when no live
++// one would be left.
++func (t *transferCheck) usable(proxies []C.Proxy, testUrl string) []C.Proxy {
++	if t == nil {
++		return proxies
++	}
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	marked := false
++	for _, v := range t.verdicts {
++		marked = marked || v.bad
++	}
++	if !marked {
++		return proxies
++	}
++	out := make([]C.Proxy, 0, len(proxies))
++	alive := false
++	for _, p := range proxies {
++		if t.verdicts[p.Name()].bad {
++			continue
++		}
++		out = append(out, p)
++		alive = alive || p.AliveForTestUrl(testUrl)
++	}
++	if !alive {
++		return proxies
++	}
++	return out
++}
++
++// verify starts a round in the background if the node in use has no recent
++// verdict. choose returns the group's current choice, all its members;
++// changed is called when a mark was set or cleared.
++func (t *transferCheck) verify(current C.Proxy, choose func() C.Proxy, all func() []C.Proxy, changed func()) {
++	if t == nil || t.ctx.Err() != nil {
++		return
++	}
++	var fresh time.Duration
++	switch powersave.Current() {
++	case powersave.Active:
++		fresh = transferInterval
++	case powersave.Background:
++		fresh = transferBackgroundInterval
++	default:
++		return
++	}
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	if t.running || t.isFresh(current.Name(), fresh) {
++		return
++	}
++	t.running = true
++	go func() {
++		defer func() {
++			t.mu.Lock()
++			t.running = false
++			t.mu.Unlock()
++		}()
++		t.round(fresh, choose, all, changed)
++	}()
++}
++
++// isFresh says whether name was tested recently, whatever came out. Called
++// with mu held.
++func (t *transferCheck) isFresh(name string, fresh time.Duration) bool {
++	v, ok := t.verdicts[name]
++	if v.bad {
++		fresh = transferRetryBad
++	}
++	return ok && t.now().Sub(v.at) < fresh
++}
++
++func (t *transferCheck) round(fresh time.Duration, choose func() C.Proxy, all func() []C.Proxy, changed func()) {
++	members := all()
++	t.forget(members)
++	tests := 0
++	for tests < transferRoundTests && t.ctx.Err() == nil {
++		p := choose()
++		t.mu.Lock()
++		done := t.isFresh(p.Name(), fresh)
++		t.mu.Unlock()
++		if done {
++			break
++		}
++		bad, n := t.check(p)
++		tests += n
++		if t.record(p.Name(), bad) {
++			changed()
++		}
++	}
++	// give one marked node a new chance per round
++	for _, p := range members {
++		if tests >= transferRoundTests || t.ctx.Err() != nil {
++			return
++		}
++		t.mu.Lock()
++		due := t.verdicts[p.Name()].bad && !t.isFresh(p.Name(), fresh)
++		t.mu.Unlock()
++		if !due {
++			continue
++		}
++		bad, _ := t.check(p)
++		if t.record(p.Name(), bad) {
++			changed()
++		}
++		return
++	}
++}
++
++// check says whether p freezes: two tests in a row that got the response
++// headers and then not the body. Anything else is not for this check to judge
++// (a failed dial is the delay test's business, a wrong status or a short body
++// is the url's) and counts as not bad.
++func (t *transferCheck) check(p C.Proxy) (bad bool, tests int) {
++	for tests < 2 {
++		tests++
++		ctx, cancel := context.WithTimeout(t.ctx, t.timeout)
++		err := t.test(ctx, p)
++		cancel()
++		if t.ctx.Err() != nil {
++			return false, tests
++		}
++		var te *adapter.TransferError
++		if !errors.As(err, &te) {
++			return false, tests
++		}
++		if errors.Is(err, adapter.ErrTransferShort) {
++			log.Warnln("Proxy group [%s]: the transfer check cannot judge %s, %s", t.name, p.Name(), err)
++			return false, tests
++		}
++		log.Debugln("Proxy group [%s]: transfer check of %s failed: %s", t.name, p.Name(), err)
++	}
++	return true, tests
++}
++
++// record stores a verdict and reports whether the mark of the node changed.
++func (t *transferCheck) record(name string, bad bool) (changed bool) {
++	if t.ctx.Err() != nil {
++		return false
++	}
++	t.mu.Lock()
++	changed = t.verdicts[name].bad != bad
++	t.verdicts[name] = transferVerdict{bad: bad, at: t.now()}
++	t.mu.Unlock()
++	if changed && bad {
++		log.Warnln("Proxy group [%s]: %s connects but freezes before %d bytes, passing it over", t.name, name, t.option.minBytes)
++	} else if changed {
++		log.Infoln("Proxy group [%s]: %s transfers again", t.name, name)
++	}
++	return changed
++}
++
++// forget drops the verdicts of nodes the group no longer has.
++func (t *transferCheck) forget(members []C.Proxy) {
++	names := make(map[string]struct{}, len(members))
++	for _, p := range members {
++		names[p.Name()] = struct{}{}
++	}
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	for name := range t.verdicts {
++		if _, ok := names[name]; !ok {
++			delete(t.verdicts, name)
++		}
++	}
++}
+diff --git a/adapter/outboundgroup/transfer_test.go b/adapter/outboundgroup/transfer_test.go
+new file mode 100644
+index 00000000..eda2c1ca
+--- /dev/null
++++ b/adapter/outboundgroup/transfer_test.go
+@@ -0,0 +1,294 @@
++package outboundgroup
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"errors"
++	"math/big"
++	"net"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/component/ca"
++	"github.com/metacubex/mihomo/component/powersave"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++	"github.com/metacubex/tls"
++	"github.com/stretchr/testify/require"
++)
++
++// transferNode dials addr whatever the destination and counts the dials.
++type transferNode struct {
++	*outbound.Base
++	addr  string
++	dials atomic.Int32
++}
++
++func (n *transferNode) DialContext(ctx context.Context, _ *C.Metadata) (C.Conn, error) {
++	n.dials.Add(1)
++	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", n.addr)
++	if err != nil {
++		return nil, err
++	}
++	return outbound.NewConn(c, n), nil
++}
++
++func newTransferNode(name, addr string) *transferNode {
++	return &transferNode{Base: outbound.NewBase(outbound.BaseOption{Name: name, Type: C.Socks5}), addr: addr}
++}
++
++// transferSite serves https://transfer.example/: HEAD always answers at once, a
++// GET body of size bytes freezes after freezeAfter (0 = never). frozen can be
++// changed while it runs.
++type transferSite struct {
++	addr   string
++	frozen atomic.Bool
++	gets   atomic.Int32
++}
++
++func newTransferSite(t *testing.T, size int, frozen bool) *transferSite {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	tmpl := &x509.Certificate{
++		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "transfer test"}, DNSNames: []string{"transfer.example"},
++		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
++		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++		BasicConstraintsValid: true, IsCA: true,
++	}
++	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
++	require.NoError(t, err)
++	require.NoError(t, ca.AddCertificate(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))))
++
++	site := &transferSite{}
++	site.frozen.Store(frozen)
++	done := make(chan struct{})
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != http.MethodGet {
++			return
++		}
++		site.gets.Add(1)
++		body := []byte(strings.Repeat("x", size))
++		if site.frozen.Load() {
++			_, _ = w.Write(body[:size/8])
++			w.(http.Flusher).Flush()
++			select {
++			case <-done:
++			case <-r.Context().Done():
++			}
++			return
++		}
++		_, _ = w.Write(body)
++	}))
++	server.EnableHTTP2 = true
++	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
++	server.StartTLS()
++	t.Cleanup(func() { close(done); server.Close(); ca.ResetCertificate() })
++	site.addr = server.Listener.Addr().String()
++	return site
++}
++
++func parseTransferGroup(t *testing.T, config map[string]any, nodes ...*transferNode) (ProxyGroup, map[string]P.ProxyProvider) {
++	t.Helper()
++	proxies := map[string]C.Proxy{"COMPATIBLE": adapter.NewProxy(outbound.NewCompatible())}
++	names := make([]string, 0, len(nodes))
++	for _, n := range nodes {
++		proxies[n.Name()] = adapter.NewProxy(n)
++		names = append(names, n.Name())
++	}
++	doc := map[string]any{"name": "G", "url": "https://transfer.example/", "proxies": names, "stall": 200, "min-bytes": 16 << 10}
++	for k, v := range config {
++		doc[k] = v
++	}
++	providers := map[string]P.ProxyProvider{}
++	g, err := ParseProxyGroup(doc, proxies, providers, nil, nil)
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = providers["G"].(interface{ Close() error }).Close() })
++	return g, providers
++}
++
++func use(g ProxyGroup) string { return g.Unwrap(&C.Metadata{}, true).Name() }
++
++func TestTransferGroupsPassOverFrozenNode(t *testing.T) {
++	for _, kind := range []string{"fallback", "url-test"} {
++		t.Run(kind, func(t *testing.T) {
++			frozen, good := newTransferSite(t, 64<<10, true), newTransferSite(t, 64<<10, false)
++			g, providers := parseTransferGroup(t, map[string]any{"type": kind}, newTransferNode("frozen", frozen.addr), newTransferNode("good", good.addr))
++			providers["G"].HealthCheck()
++			if kind == "url-test" {
++				// whichever is faster, make the frozen one the choice
++				g.(*URLTest).ForceSet("frozen")
++				require.Equal(t, "frozen", g.Now())
++				g.(*URLTest).ForceSet("")
++			}
++			require.Eventually(t, func() bool {
++				if u, ok := g.(*URLTest); ok {
++					u.fastSingle.Reset()
++				}
++				return use(g) == "good" && good.gets.Load() == 1
++			}, 10*time.Second, 20*time.Millisecond)
++			// a fresh verdict: using the group starts no more tests
++			gets := good.gets.Load() + frozen.gets.Load()
++			for i := 0; i < 20; i++ {
++				require.Equal(t, "good", use(g))
++			}
++			time.Sleep(100 * time.Millisecond)
++			require.Equal(t, gets, good.gets.Load()+frozen.gets.Load())
++		})
++	}
++}
++
++// Without min-bytes a group is mihomo's: no check, no extra traffic.
++func TestTransferIsOffByDefault(t *testing.T) {
++	site := newTransferSite(t, 64<<10, true)
++	g, providers := parseTransferGroup(t, map[string]any{"type": "fallback", "min-bytes": 0}, newTransferNode("a", site.addr))
++	require.Nil(t, g.(*Fallback).transfer)
++	providers["G"].HealthCheck()
++	require.Equal(t, "a", use(g))
++	time.Sleep(50 * time.Millisecond)
++	require.Zero(t, site.gets.Load())
++}
++
++func TestTransferOptions(t *testing.T) {
++	parse := func(kind, url string, minBytes int64, stall int) *transferOption {
++		return parseTransferOption(GroupCommonOption{Name: "G", Type: kind, URL: url, MinBytes: minBytes, Stall: stall})
++	}
++	const site = "https://transfer.example/"
++	require.Equal(t, &transferOption{minBytes: 1000, stall: adapter.TransferDefaultStall}, parse("url-test", site, 1000, 0))
++	require.Equal(t, &transferOption{minBytes: transferGroupMaxBytes, stall: adapter.TransferMinStall}, parse("fallback", site, 1<<30, 1))
++	for name, opt := range map[string]*transferOption{
++		"select":   parse("select", site, 1000, 0),
++		"http":     parse("url-test", "http://transfer.example/", 1000, 0),
++		"no url":   parse("url-test", "", 1000, 0),
++		"negative": parse("url-test", site, -1, 0),
++	} {
++		require.Nil(t, opt, name)
++	}
++}
++
++// fakeCheck is a check of nodes a, b, c whose tests answer from results.
++func fakeCheck(t *testing.T, results map[string]error) (*transferCheck, []C.Proxy, *sync.Map) {
++	t.Helper()
++	ctx, cancel := context.WithCancel(context.Background())
++	t.Cleanup(cancel)
++	var tested sync.Map
++	check := &transferCheck{name: "G", ctx: ctx, timeout: time.Second, verdicts: map[string]transferVerdict{}, now: time.Now}
++	check.test = func(_ context.Context, p C.Proxy) error {
++		n, _ := tested.LoadOrStore(p.Name(), new(atomic.Int32))
++		n.(*atomic.Int32).Add(1)
++		return results[p.Name()]
++	}
++	var nodes []C.Proxy
++	for _, name := range []string{"a", "b", "c"} {
++		nodes = append(nodes, adapter.NewProxy(newTransferNode(name, "")))
++	}
++	return check, nodes, &tested
++}
++
++func testsOf(tested *sync.Map, name string) int {
++	if n, ok := tested.Load(name); ok {
++		return int(n.(*atomic.Int32).Load())
++	}
++	return 0
++}
++
++var frozenErr = &adapter.TransferError{Err: adapter.ErrTransferStalled, Bytes: 100}
++
++func runRound(check *transferCheck, nodes []C.Proxy) {
++	check.round(transferInterval, func() C.Proxy { return check.usable(nodes, "u")[0] }, func() []C.Proxy { return nodes }, func() {})
++}
++
++func TestTransferAllFrozenIgnoresMarks(t *testing.T) {
++	check, nodes, tested := fakeCheck(t, map[string]error{"a": frozenErr, "b": frozenErr, "c": frozenErr})
++	runRound(check, nodes)
++	require.Equal(t, nodes, check.usable(nodes, "u"), "a group never ends up without nodes")
++	require.LessOrEqual(t, testsOf(tested, "a")+testsOf(tested, "b")+testsOf(tested, "c"), transferRoundTests)
++	require.Equal(t, 2, testsOf(tested, "a"), "one failure does not mark a node")
++}
++
++func TestTransferJudgesOnlyFreezes(t *testing.T) {
++	for name, err := range map[string]error{
++		"dial":   errors.New("connection refused"),
++		"status": errors.New("HTTP 403 did not match the expected status"),
++		"short":  &adapter.TransferError{Err: adapter.ErrTransferShort, Bytes: 10},
++	} {
++		check, nodes, tested := fakeCheck(t, map[string]error{"a": err})
++		runRound(check, nodes)
++		require.Equal(t, "a", check.usable(nodes, "u")[0].Name(), name)
++		require.Equal(t, 1, testsOf(tested, "a"), name)
++	}
++}
++
++func TestTransferMarkedNodeRecovers(t *testing.T) {
++	results := map[string]error{"a": frozenErr}
++	check, nodes, _ := fakeCheck(t, results)
++	now := time.Now()
++	check.now = func() time.Time { return now }
++	runRound(check, nodes)
++	require.Equal(t, "b", check.usable(nodes, "u")[0].Name())
++	delete(results, "a")
++	now = now.Add(transferInterval)
++	runRound(check, nodes)
++	require.Equal(t, "b", check.usable(nodes, "u")[0].Name(), "too early to test a again")
++	now = now.Add(transferRetryBad)
++	runRound(check, nodes)
++	require.Equal(t, "a", check.usable(nodes, "u")[0].Name())
++	// a node the group lost is forgotten
++	runRound(check, nodes[1:])
++	require.NotContains(t, check.verdicts, "a")
++}
++
++func TestTransferFollowsPowerSave(t *testing.T) {
++	t.Cleanup(func() { powersave.Set(powersave.Active) })
++	check, nodes, tested := fakeCheck(t, nil)
++	now := time.Now()
++	check.now = func() time.Time { return now }
++	verify := func() {
++		check.verify(nodes[0], func() C.Proxy { return nodes[0] }, func() []C.Proxy { return nodes }, func() {})
++		require.Eventually(t, func() bool { check.mu.Lock(); defer check.mu.Unlock(); return !check.running }, time.Second, time.Millisecond)
++	}
++	powersave.Set(powersave.Idle)
++	verify()
++	require.Equal(t, 0, testsOf(tested, "a"))
++	powersave.Set(powersave.Background)
++	verify()
++	require.Equal(t, 1, testsOf(tested, "a"))
++	now = now.Add(transferInterval)
++	verify()
++	require.Equal(t, 1, testsOf(tested, "a"))
++	powersave.Set(powersave.Active)
++	verify()
++	require.Equal(t, 2, testsOf(tested, "a"))
++}
++
++// Closing the providers of a group ends a test that is running, and it leaves
++// no verdict.
++func TestTransferCancelledWithTheGroup(t *testing.T) {
++	site := newTransferSite(t, 64<<10, true)
++	g, providers := parseTransferGroup(t, map[string]any{"type": "fallback", "stall": 5000}, newTransferNode("a", site.addr), newTransferNode("b", site.addr))
++	require.Equal(t, "a", use(g))
++	check := g.(*Fallback).transfer
++	require.Eventually(t, func() bool { return site.gets.Load() == 1 }, 5*time.Second, 5*time.Millisecond)
++	start := time.Now()
++	require.NoError(t, providers["G"].(interface{ Close() error }).Close())
++	require.Eventually(t, func() bool { check.mu.Lock(); defer check.mu.Unlock(); return !check.running }, 2*time.Second, 5*time.Millisecond)
++	require.Less(t, time.Since(start), 2*time.Second)
++	require.Empty(t, check.verdicts)
++	require.EqualValues(t, 1, site.gets.Load())
++	use(g)
++	time.Sleep(50 * time.Millisecond)
++	require.EqualValues(t, 1, site.gets.Load(), "a closed group starts no checks")
++}
+diff --git a/adapter/outboundgroup/urltest.go b/adapter/outboundgroup/urltest.go
+index 64e4def0..ed321df4 100644
+--- a/adapter/outboundgroup/urltest.go
++++ b/adapter/outboundgroup/urltest.go
+@@ -27,6 +27,7 @@ type URLTest struct {
+ 	disableUDP     bool
+ 	fastNode       C.Proxy
+ 	fastSingle     *singledo.Single[C.Proxy]
++	transfer       *transferCheck // ClashFest core patch 0052
+ }
+ 
+ func (u *URLTest) Now() string {
+@@ -115,6 +116,7 @@ func (u *URLTest) fast(touch bool) C.Proxy {
+ 			}
+ 		}
+ 
++		proxies = u.transfer.usable(proxies, u.testUrl)
+ 		fast := proxies[0]
+ 		minDelay := fast.LastDelayForTestUrl(u.testUrl)
+ 		fastNotExist := true
+@@ -144,6 +146,9 @@ func (u *URLTest) fast(touch bool) C.Proxy {
+ 	if shared && touch { // a shared fastSingle.Do() may cause providers untouched, so we touch them again
+ 		u.Touch()
+ 	}
++	if touch && u.transfer != nil && u.selected == "" {
++		u.transfer.verify(elm, func() C.Proxy { return u.fast(false) }, func() []C.Proxy { return u.GetProxies(false) }, u.fastSingle.Reset)
++	}
+ 
+ 	return elm
+ }
+@@ -215,6 +220,7 @@ func NewURLTest(option GroupCommonOption, urlTestOption URLTestOption, emptyFall
+ 		testUrl:        option.URL,
+ 		expectedStatus: option.ExpectedStatus,
+ 		tolerance:      urlTestOption.Tolerance,
++		transfer:       newTransferCheck(option, providers),
+ 	}
+ 
+ 	return urlTest, nil
+diff --git a/adapter/provider/provider.go b/adapter/provider/provider.go
+index 2ebd8d47..b49d5757 100644
+--- a/adapter/provider/provider.go
++++ b/adapter/provider/provider.go
+@@ -1,6 +1,7 @@
+ package provider
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+@@ -93,6 +94,12 @@ func (bp *baseProvider) Touch() {
+ 	bp.healthCheck.touch()
+ }
+ 
++// Context ends when the provider is closed (ClashFest core patch 0052): what a
++// group runs in the background stops with its configuration.
++func (bp *baseProvider) Context() context.Context {
++	return bp.healthCheck.ctx
++}
++
+ func (bp *baseProvider) HealthCheckURL() string {
+ 	return bp.healthCheck.url
+ }
+diff --git a/adapter/transfer.go b/adapter/transfer.go
+new file mode 100644
+index 00000000..07fa8336
+--- /dev/null
++++ b/adapter/transfer.go
+@@ -0,0 +1,159 @@
++package adapter
++
++// ClashFest core patch 0052: the transfer test of patch 0024, moved here from
++// hub/route so that groups can run it too (outboundgroup/transfer.go). There is
++// one engine: the REST endpoint, the desync status and the groups all call
++// ProxyTransfer. It does not touch the delay history of the proxy.
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/url"
++	"sync/atomic"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/ca"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++const (
++	// TransferMaxBytes bounds the body read of one test.
++	TransferMaxBytes = 1 << 20
++	// TransferDefaultStall is the longest pause between body reads.
++	TransferDefaultStall = 3 * time.Second
++	TransferMinStall     = 100 * time.Millisecond
++
++	// transferMinWindow is the smallest HTTP/2 stream window asked for, the
++	// protocol's own default.
++	transferMinWindow = 64 << 10
++)
++
++// TransferResult is a passed test. Delay is comparable to the delay test's: the
++// time until the response headers.
++type TransferResult struct {
++	Delay    int64  `json:"delay"`   // ms until the response headers
++	Elapsed  int64  `json:"elapsed"` // ms until the body was read
++	Bytes    int64  `json:"bytes"`
++	Status   int    `json:"status"`
++	Protocol string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
++}
++
++// TransferError is a test that failed after the response headers; Bytes is how
++// much of the body arrived.
++type TransferError struct {
++	Err   error
++	Bytes int64
++}
++
++func (e *TransferError) Error() string { return e.Err.Error() }
++func (e *TransferError) Unwrap() error { return e.Err }
++
++var (
++	ErrTransferStalled = errors.New("transfer stalled")
++	// ErrTransferShort is a body that ended before min-bytes: the URL is too
++	// small for the test, or answers with something else.
++	ErrTransferShort = errors.New("body too short")
++)
++
++// ProxyTransfer runs one transfer test through p. The certificate is verified
++// against the system roots for the URL's host, redirects are not followed.
++func ProxyTransfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected utils.IntRanges[uint16], minBytes, maxBytes int64, stall time.Duration) (TransferResult, error) {
++	var out TransferResult
++	port := target.Port()
++	if port == "" {
++		port = "443"
++	}
++	var metadata C.Metadata
++	if err := metadata.SetRemoteAddress(net.JoinHostPort(target.Hostname(), port)); err != nil {
++		return out, err
++	}
++	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
++	if err != nil {
++		return out, err
++	}
++	window := int64(transferMinWindow)
++	if maxBytes > window {
++		window = maxBytes
++	}
++	transport := &http.Transport{
++		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++			m := metadata
++			return p.DialContext(ctx, &m)
++		},
++		TLSClientConfig:     tlsConfig,
++		ForceAttemptHTTP2:   true, // ALPN h2, http/1.1
++		DisableKeepAlives:   true,
++		DisableCompression:  true, // count the bytes the network carried
++		TLSHandshakeTimeout: 10 * time.Second,
++		// A server may send as much as the stream window allows before the test
++		// stops reading; the default window (4 MiB) would spend that much of a
++		// metered connection on a test of a few kilobytes.
++		HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: int(window)},
++	}
++	defer transport.CloseIdleConnections()
++	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
++
++	// A stall cancels the request; stalled tells it from the caller's deadline.
++	reqCtx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
++	if err != nil {
++		return out, err
++	}
++	req.Header.Set("Accept-Encoding", "identity")
++
++	start := time.Now()
++	resp, err := client.Do(req)
++	if err != nil {
++		return out, err
++	}
++	defer resp.Body.Close()
++	out.Delay = transferMS(time.Since(start))
++	out.Status, out.Protocol = resp.StatusCode, resp.Proto
++	if expected != nil && !expected.Check(uint16(resp.StatusCode)) {
++		return out, fmt.Errorf("HTTP %d did not match the expected status", resp.StatusCode)
++	}
++
++	var stalled atomic.Bool
++	watchdog := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
++	defer watchdog.Stop()
++	buf := make([]byte, 32<<10)
++	for out.Bytes < maxBytes {
++		chunk := buf
++		if rest := maxBytes - out.Bytes; rest < int64(len(chunk)) {
++			chunk = chunk[:rest]
++		}
++		n, readErr := resp.Body.Read(chunk)
++		if n > 0 {
++			out.Bytes += int64(n)
++			watchdog.Reset(stall)
++		}
++		if readErr == io.EOF {
++			if out.Bytes < minBytes {
++				return out, &TransferError{fmt.Errorf("%w: it ended after %d bytes, min-bytes is %d", ErrTransferShort, out.Bytes, minBytes), out.Bytes}
++			}
++			break
++		}
++		if readErr != nil {
++			if stalled.Load() {
++				return out, &TransferError{fmt.Errorf("%w after %d bytes: nothing arrived for %d ms", ErrTransferStalled, out.Bytes, stall.Milliseconds()), out.Bytes}
++			}
++			return out, &TransferError{fmt.Errorf("after %d bytes: %w", out.Bytes, readErr), out.Bytes}
++		}
++	}
++	out.Elapsed = transferMS(time.Since(start))
++	return out, nil
++}
++
++// transferMS is d in milliseconds, at least 1 so that success never reads as 0.
++func transferMS(d time.Duration) int64 {
++	if ms := d.Milliseconds(); ms > 1 {
++		return ms
++	}
++	return 1
++}
+diff --git a/component/ca/policy_test.go b/component/ca/policy_test.go
+index 4cea6645..10b3595c 100644
+--- a/component/ca/policy_test.go
++++ b/component/ca/policy_test.go
+@@ -7,7 +7,6 @@ import (
+ 	"crypto/ecdsa"
+ 	"crypto/elliptic"
+ 	"crypto/rand"
+-	"crypto/sha256"
+ 	"crypto/x509"
+ 	"crypto/x509/pkix"
+ 	"encoding/pem"
+diff --git a/hub/route/proxy_transfer.go b/hub/route/proxy_transfer.go
+index c1cd7d0f..385396ac 100644
+--- a/hub/route/proxy_transfer.go
++++ b/hub/route/proxy_transfer.go
+@@ -14,6 +14,9 @@ package route
+ // longer than stall ms between reads. A stall reports how many bytes got
+ // through.
+ //
++// The test itself is adapter.ProxyTransfer, shared with the automatic transfer
++// check of groups (ClashFest core patch 0052).
++//
+ // Remove when the client no longer needs transfer-level probes; no upstream
+ // issue is claimed.
+ 
+@@ -21,52 +24,28 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
+-	"io"
+-	"net"
+ 	"net/url"
+ 	"strconv"
+-	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/metacubex/chi/render"
+ 	"github.com/metacubex/http"
++	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/common/utils"
+-	"github.com/metacubex/mihomo/component/ca"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ )
+ 
+ const (
+ 	// transferMaxBytes bounds the body read: max-bytes and its default.
+-	transferMaxBytes = 1 << 20
++	transferMaxBytes = adapter.TransferMaxBytes
+ 	// transferMaxTimeout bounds the whole test.
+ 	transferMaxTimeout = 60 * time.Second
+ 	// transferDefaultStall is the longest pause between body reads.
+-	transferDefaultStall = 3 * time.Second
+-	transferMinStall     = 100 * time.Millisecond
++	transferDefaultStall = adapter.TransferDefaultStall
++	transferMinStall     = adapter.TransferMinStall
+ )
+ 
+-// transferResult is the success response. Delay is comparable to the delay
+-// test's: the time until the response headers.
+-type transferResult struct {
+-	Delay    int64  `json:"delay"`   // ms until the response headers
+-	Elapsed  int64  `json:"elapsed"` // ms until the body was read
+-	Bytes    int64  `json:"bytes"`
+-	Status   int    `json:"status"`
+-	Protocol string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
+-}
+-
+-// transferError is a failed test; Bytes is how much of the body arrived.
+-type transferError struct {
+-	err   error
+-	bytes int64
+-}
+-
+-func (e *transferError) Error() string { return e.err.Error() }
+-func (e *transferError) Unwrap() error { return e.err }
+-
+-var errTransferStalled = errors.New("transfer stalled")
+-
+ func getProxyTransfer(w http.ResponseWriter, r *http.Request) {
+ 	query := r.URL.Query()
+ 	bad := func(format string, v ...any) {
+@@ -121,111 +100,21 @@ func getProxyTransfer(w http.ResponseWriter, r *http.Request) {
+ 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+ 	defer cancel()
+ 
+-	out, err := proxyTransfer(ctx, proxy, target, expected, minBytes, maxBytes, stall)
++	out, err := adapter.ProxyTransfer(ctx, proxy, target, expected, minBytes, maxBytes, stall)
+ 	if err == nil {
+ 		render.JSON(w, r, out)
+ 		return
+ 	}
+ 	var got int64
+-	var te *transferError
++	var te *adapter.TransferError
+ 	if errors.As(err, &te) {
+-		got = te.bytes
++		got = te.Bytes
+ 	}
+ 	status, message := http.StatusServiceUnavailable, err.Error()
+-	if ctx.Err() != nil && !errors.Is(err, errTransferStalled) {
++	if ctx.Err() != nil && !errors.Is(err, adapter.ErrTransferStalled) {
+ 		status, message = http.StatusGatewayTimeout, fmt.Sprintf("transfer test timed out after %d ms: %v", timeoutMS, err)
+ 	}
+ 	log.Warnln("Transfer test for %s failed: %s", proxy.Name(), message)
+ 	render.Status(r, status)
+ 	render.JSON(w, r, render.M{"message": message, "bytes": got})
+ }
+-
+-// proxyTransfer runs one transfer test through p. The certificate is verified
+-// against the system roots for the URL's host, redirects are not followed.
+-func proxyTransfer(ctx context.Context, p C.Proxy, target *url.URL, expected utils.IntRanges[uint16], minBytes, maxBytes int64, stall time.Duration) (transferResult, error) {
+-	var out transferResult
+-	port := target.Port()
+-	if port == "" {
+-		port = "443"
+-	}
+-	var metadata C.Metadata
+-	if err := metadata.SetRemoteAddress(net.JoinHostPort(target.Hostname(), port)); err != nil {
+-		return out, err
+-	}
+-	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
+-	if err != nil {
+-		return out, err
+-	}
+-	transport := &http.Transport{
+-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+-			m := metadata
+-			return p.DialContext(ctx, &m)
+-		},
+-		TLSClientConfig:     tlsConfig,
+-		ForceAttemptHTTP2:   true, // ALPN h2, http/1.1
+-		DisableKeepAlives:   true,
+-		DisableCompression:  true, // count the bytes the network carried
+-		TLSHandshakeTimeout: 10 * time.Second,
+-	}
+-	defer transport.CloseIdleConnections()
+-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+-
+-	// A stall cancels the request; stalled tells it from the caller's deadline.
+-	reqCtx, cancel := context.WithCancel(ctx)
+-	defer cancel()
+-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
+-	if err != nil {
+-		return out, err
+-	}
+-	req.Header.Set("Accept-Encoding", "identity")
+-
+-	start := time.Now()
+-	resp, err := client.Do(req)
+-	if err != nil {
+-		return out, err
+-	}
+-	defer resp.Body.Close()
+-	out.Delay = transferMS(time.Since(start))
+-	out.Status, out.Protocol = resp.StatusCode, resp.Proto
+-	if expected != nil && !expected.Check(uint16(resp.StatusCode)) {
+-		return out, fmt.Errorf("HTTP %d did not match the expected status", resp.StatusCode)
+-	}
+-
+-	var stalled atomic.Bool
+-	watchdog := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
+-	defer watchdog.Stop()
+-	buf := make([]byte, 32<<10)
+-	for out.Bytes < maxBytes {
+-		chunk := buf
+-		if rest := maxBytes - out.Bytes; rest < int64(len(chunk)) {
+-			chunk = chunk[:rest]
+-		}
+-		n, readErr := resp.Body.Read(chunk)
+-		if n > 0 {
+-			out.Bytes += int64(n)
+-			watchdog.Reset(stall)
+-		}
+-		if readErr == io.EOF {
+-			if out.Bytes < minBytes {
+-				return out, &transferError{fmt.Errorf("body ended after %d bytes, min-bytes is %d", out.Bytes, minBytes), out.Bytes}
+-			}
+-			break
+-		}
+-		if readErr != nil {
+-			if stalled.Load() {
+-				return out, &transferError{fmt.Errorf("%w after %d bytes: nothing arrived for %d ms", errTransferStalled, out.Bytes, stall.Milliseconds()), out.Bytes}
+-			}
+-			return out, &transferError{fmt.Errorf("after %d bytes: %w", out.Bytes, readErr), out.Bytes}
+-		}
+-	}
+-	out.Elapsed = transferMS(time.Since(start))
+-	return out, nil
+-}
+-
+-// transferMS is d in milliseconds, at least 1 so that success never reads as 0.
+-func transferMS(d time.Duration) int64 {
+-	if ms := d.Milliseconds(); ms > 1 {
+-		return ms
+-	}
+-	return 1
+-}
+diff --git a/hub/route/proxy_transfer_export.go b/hub/route/proxy_transfer_export.go
+index 35d97af6..0aa96e6f 100644
+--- a/hub/route/proxy_transfer_export.go
++++ b/hub/route/proxy_transfer_export.go
+@@ -11,12 +11,13 @@ import (
+ 	"net/url"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter"
+ 	C "github.com/metacubex/mihomo/constant"
+ )
+ 
+ // ProxyTransfer runs one transfer test through p, any status accepted, and
+ // returns how many body bytes arrived.
+ func ProxyTransfer(ctx context.Context, p C.Proxy, target *url.URL, minBytes, maxBytes int64, stall time.Duration) (int64, error) {
+-	out, err := proxyTransfer(ctx, p, target, nil, minBytes, maxBytes, stall)
++	out, err := adapter.ProxyTransfer(ctx, p, target, nil, minBytes, maxBytes, stall)
+ 	return out.Bytes, err
+ }

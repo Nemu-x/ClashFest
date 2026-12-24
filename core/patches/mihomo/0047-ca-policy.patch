@@ -1,0 +1,1716 @@
+ClashFest core patch 0047: tls.ca-roots and tls.ca-denylist.
+From SlothClash 0026, after Citrus 6183f272, 6b5ce5b9 and d3a24184 (getmikan).
+
+Which root store verifies servers, and roots to distrust. The default is what
+it was. Unlike SlothClash no second Mozilla bundle is embedded: "bundle" is
+the one mihomo carries, and a build without it (F-Droid) falls back to the
+root certificates Android ships.
+
+diff --git a/adapter/outbound/shadowquic.go b/adapter/outbound/shadowquic.go
+index 8fefe367..deb3a4a6 100644
+--- a/adapter/outbound/shadowquic.go
++++ b/adapter/outbound/shadowquic.go
+@@ -96,6 +96,11 @@ func NewShadowQuic(option ShadowQuicOption) (*ShadowQuic, error) {
+ 		Time:       ntp.Now,
+ 		RootCAs:    ca.GetCertPool(),
+ 	}
++	if ca.DenylistEnabled() { // ClashFest core patch 0047: tls.ca-denylist
++		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
++			return ca.CheckChains(state.VerifiedChains)
++		}
++	}
+ 	if option.ALPN != nil {
+ 		tlsConfig.NextProtos = option.ALPN
+ 	} else {
+diff --git a/component/ca/config.go b/component/ca/config.go
+index fffb7f6a..1a5f3e93 100644
+--- a/component/ca/config.go
++++ b/component/ca/config.go
+@@ -37,9 +37,11 @@ func AddCertificate(certificate string) error {
+ 	}
+ 
+ 	if globalCertPool.AppendCertsFromPEM([]byte(certificate)) {
++		rememberCustom(certificate) // ClashFest core patch 0047
+ 		return nil
+ 	} else if cert, err := x509.ParseCertificate([]byte(certificate)); err == nil {
+ 		globalCertPool.AddCert(cert)
++		rememberCustom(certificate) // ClashFest core patch 0047
+ 		return nil
+ 	} else {
+ 		return fmt.Errorf("add certificate failed")
+@@ -47,18 +49,10 @@ func AddCertificate(certificate string) error {
+ }
+ 
+ func initializeCertPool() {
+-	var err error
+-	if DisableSystemCa {
+-		globalCertPool = x509.NewCertPool()
+-	} else {
+-		globalCertPool, err = x509.SystemCertPool()
+-		if err != nil {
+-			globalCertPool = x509.NewCertPool()
+-		}
+-	}
+-	if !DisableEmbedCa {
+-		globalCertPool.AppendCertsFromPEM(_CaCertificates)
+-	}
++	// ClashFest core patch 0047: the pool of the root policy (policy.go); the default policy builds
++	// mihomo's pool.
++	customSPKI = nil
++	globalCertPool = buildPool(rootPolicy)
+ }
+ 
+ func ResetCertificate() {
+@@ -117,6 +111,20 @@ func GetTLSConfig(opt Option) (tlsConfig *tls.Config, err error) {
+ 			return verifier(state.PeerCertificates)
+ 		}
+ 		tlsConfig.InsecureSkipVerify = true
++	} else if DenylistEnabled() {
++		// ClashFest core patch 0047: tls.ca-denylist. The caller's own VerifyConnection runs after
++		// the check. With skip-cert-verify there are no VerifiedChains, so CheckChains lets it through;
++		// pinning (above) trusts the server explicitly.
++		next := tlsConfig.VerifyConnection
++		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
++			if err := CheckChains(state.VerifiedChains); err != nil {
++				return err
++			}
++			if next != nil {
++				return next(state)
++			}
++			return nil
++		}
+ 	}
+ 
+ 	if len(opt.Certificate) > 0 || len(opt.PrivateKey) > 0 {
+diff --git a/component/ca/denylist.go b/component/ca/denylist.go
+new file mode 100644
+index 00000000..8f66e82f
+--- /dev/null
++++ b/component/ca/denylist.go
+@@ -0,0 +1,126 @@
++package ca
++
++import (
++	"crypto/sha256"
++	"crypto/x509"
++	"encoding/hex"
++	"fmt"
++)
++
++// ClashFest core patch 0047 (Citrus component/ca/denylist.go, getmikan/Citrus 6b5ce5b9): with
++// tls.ca-denylist: true, denylistedSPKI holds roots and intermediates that the core does not trust for its
++// own TLS verification, whichever pool (system or bundled) they come from. Without the key nothing here
++// applies (mihomo's own behaviour). They are state-operated CAs that exist to intercept
++// TLS, so trusting them would let the operator read and rewrite proxied traffic whenever such a CA is
++// installed on the device. Entries are the SHA-256 of the DER SubjectPublicKeyInfo, so a re-issued
++// certificate with the same key is caught as well.
++//
++// Sources:
++//   - Russian Trusted Root CA and Sub CA: the official distribution by the Ministry of Digital Development,
++//     https://www.gosuslugi.ru/crt (files russian_trusted_root_ca_pem.crt, russian_trusted_sub_ca_pem.crt
++//     and russian_trusted_sub_ca_2024_pem.crt under https://gu-st.ru/content/lending/). The GOST 2025
++//     roots are left out: Go cannot verify GOST R 34.10-2012 signatures, so they can never anchor a chain.
++//   - Qaznet Trust Network and Information Security Certification Authority (Kazakhstan, 2019-2021):
++//     Chromium's kSPKIBlockList, net/cert/cert_verify_proc_blocklist.inc, with the certificates in
++//     net/data/ssl/blocklist/ ("Qaznet Trust Network" section of its README), see also
++//     https://security.googleblog.com/2019/08/protecting-chrome-users-in-kazakhstan.html
++//
++// Every hash was recomputed from the certificate itself (testdata/denylist has some of them).
++var denylistedSPKI = map[[sha256.Size]byte]string{
++	// CN=Russian Trusted Root CA, O=The Ministry of Digital Development and Communications, C=RU (2022-2032)
++	mustSPKI("02b8220c070728db771d9ac59e54521c4eddad21a783bb26cfdf19c1db0fae37"): "Russian Trusted Root CA",
++	// CN=Russian Trusted Sub CA (2022-2027)
++	mustSPKI("0447aa4b18c48b9e8db16e91809286dd27efd6a50ba80d3084eb9e70ba8e1dca"): "Russian Trusted Sub CA",
++	// CN=Russian Trusted Sub CA (2024-2029)
++	mustSPKI("37b95ae1738dc4c69661144715669fdb9c93e7adb3363422deb61c0f3acf65c1"): "Russian Trusted Sub CA (2024)",
++
++	// CN=Qaznet Trust Network, C=KZ (2016-2046)
++	mustSPKI("b5ba8dd7f89564c2889d3d6453c84998c77824919b64ea0835aa62986591be50"): "Qaznet Trust Network",
++	// CN=Information Security Certification Authority, O=ISCA, C=KZ, the 2020 and 2021 interception roots
++	mustSPKI("c56217b7a828c7341c0ae7a590d8790d4def536652e60ae5b8bdfa26978fe09c"): "Information Security Certification Authority (KZ)",
++	mustSPKI("e47c5cd2dc8babb4e53f8a4983920275ef6ffaacb089e87a2c1fbe5a585f05ed"): "Information Security Certification Authority (KZ)",
++	mustSPKI("39736588b94a4ce767f731cad53f4cbe44137e321eadcaef8ce79a229bbca989"): "Information Security Certification Authority (KZ)",
++	mustSPKI("b13fa2e6131a888a01f3d62056fb0efbe999eb6b6e14927613e02ba8b8fb046e"): "Information Security Certification Authority (KZ)",
++	mustSPKI("3472e4f16c570e0dd388aaaa4a64a34a4b939f1ca770996b5be0037c1aded9c1"): "Information Security Certification Authority (KZ)",
++	mustSPKI("8928c59398b0f171c0f96fdae6ab8dd0f48ee06d174da10c404ac00143c7a749"): "Information Security Certification Authority (KZ)",
++	mustSPKI("02a95f43431019e9dc225f05f419330190deb4a3f1869caac9842b403dcbee77"): "Information Security Certification Authority (KZ)",
++	mustSPKI("ea12705de7c48f6fcce2cb8dbc542e0fc38ac38e08880dd04a02ef67c93ae135"): "Information Security Certification Authority (KZ)",
++	// CN=Information Security Certification Authority CA, O=ISCA, C=KZ
++	mustSPKI("8e12d0cb3b7df3ea2257579489fd8658c95603ea6cf4b73163a41eb7b7e93fee"): "Information Security Certification Authority CA (KZ)",
++}
++
++func mustSPKI(s string) (hash [sha256.Size]byte) {
++	if b, err := hex.DecodeString(s); err != nil || len(b) != sha256.Size {
++		panic("ca: bad denylist entry " + s)
++	} else {
++		copy(hash[:], b)
++	}
++	return
++}
++
++func spkiHash(cert *x509.Certificate) [sha256.Size]byte {
++	return sha256.Sum256(cert.RawSubjectPublicKeyInfo)
++}
++
++// denylistedName returns the name of the denylist entry matching cert, or "" when there is none.
++func denylistedName(cert *x509.Certificate) string {
++	return denylistedSPKI[spkiHash(cert)]
++}
++
++// DistrustedError is returned when every verified chain goes through a denylisted CA.
++type DistrustedError struct {
++	Name    string // the denylist entry
++	Subject string // the certificate that matched it
++}
++
++func (e *DistrustedError) Error() string {
++	return fmt.Sprintf("tls: certificate chain goes through the distrusted CA %q (%s); "+
++		"add it to tls.custom-certifactes or remove tls.ca-denylist to trust it", e.Name, e.Subject)
++}
++
++// CheckChains rejects verified chains that go through a denylisted CA while tls.ca-denylist is on, and
++// passes everything otherwise. One clean chain is enough, so
++// a server that is also cross-signed by a trusted root still works. A chain anchored at a certificate
++// from tls.custom-certifactes is always clean: the user trusted that root explicitly. No chains (the
++// verification was skipped or done by pinning) pass.
++//
++// Code that sets RootCAs to [GetCertPool] without going through [GetTLSConfig] calls this from its
++// VerifyConnection, or on the chains returned by [x509.Certificate.Verify].
++func CheckChains(chains [][]*x509.Certificate) error {
++	if len(chains) == 0 {
++		return nil
++	}
++	mutex.RLock()
++	enabled, custom := rootPolicy.Denylist, customSPKI
++	mutex.RUnlock()
++	if !enabled {
++		return nil
++	}
++
++	var distrusted *DistrustedError
++	for _, chain := range chains {
++		if len(chain) == 0 {
++			continue
++		}
++		if _, ok := custom[spkiHash(chain[len(chain)-1])]; ok {
++			return nil
++		}
++		clean := true
++		for _, cert := range chain {
++			if name := denylistedName(cert); name != "" {
++				if distrusted == nil {
++					distrusted = &DistrustedError{Name: name, Subject: cert.Subject.String()}
++				}
++				clean = false
++				break
++			}
++		}
++		if clean {
++			return nil
++		}
++	}
++	if distrusted == nil {
++		return nil
++	}
++	return distrusted
++}
+diff --git a/component/ca/name_cert_verify.go b/component/ca/name_cert_verify.go
+index 27e63316..d51e690b 100644
+--- a/component/ca/name_cert_verify.go
++++ b/component/ca/name_cert_verify.go
+@@ -31,8 +31,9 @@ func NewNameCertVerifier(dnsName string, roots *x509.CertPool, now func() time.T
+ 			verifyOptions.CurrentTime = now()
+ 		}
+ 		for _, verifyOptions.DNSName = range dnsNames {
+-			if _, err = certificates[0].Verify(verifyOptions); err == nil {
+-				return nil
++			var chains [][]*x509.Certificate
++			if chains, err = certificates[0].Verify(verifyOptions); err == nil {
++				return CheckChains(chains) // ClashFest core patch 0047: nil unless tls.ca-denylist is on
+ 			}
+ 		}
+ 		return err
+diff --git a/component/ca/policy.go b/component/ca/policy.go
+new file mode 100644
+index 00000000..97d89670
+--- /dev/null
++++ b/component/ca/policy.go
+@@ -0,0 +1,287 @@
++package ca
++
++// ClashFest core patch 0047: tls.ca-roots and tls.ca-denylist, the root CA policy of Citrus
++// (getmikan/Citrus 6183f272, 6b5ce5b9, d3a24184), opt-in. Citrus turns the bundle and the denylist on
++// by default; here the zero RootPolicy is mihomo's own behaviour (the system pool plus whatever
++// ca-certificates.crt the build embeds, which is empty in mihomo's git and in this build), and only
++// a config that sets one of the keys changes anything.
++
++import (
++	"crypto/sha256"
++	"crypto/x509"
++	"encoding/pem"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// bundlePEM is what the bundled pool is built from: the ca-certificates.crt mihomo embeds, so the binary
++// never carries a second root store. mihomo's git has that file empty and the release build fills it with
++// the Mozilla roots; a build that leaves it empty uses platformPEM instead. A variable so tests can swap it.
++var bundlePEM = _CaCertificates
++
++// androidRootDirs are the root stores that ship with the system image. The CAs the user or a device policy
++// adds are kept elsewhere.
++var androidRootDirs = []string{"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}
++
++// BundleAvailable reports whether ca-roots: bundle can be honoured: the build has roots of its own or the
++// platform's are readable apart from the installed ones.
++func BundleAvailable() bool {
++	return len(parseCertificates(bundle())) > 0
++}
++
++func bundle() []byte {
++	if len(bundlePEM) != 0 {
++		return bundlePEM
++	}
++	return platformPEM()
++}
++
++// platformPEM returns the first of androidRootDirs that has certificates, nil on other systems.
++func platformPEM() (data []byte) {
++	for _, dir := range androidRootDirs {
++		entries, err := os.ReadDir(dir)
++		if err != nil {
++			continue
++		}
++		for _, entry := range entries {
++			if file, err := os.ReadFile(filepath.Join(dir, entry.Name())); err == nil {
++				data = append(append(data, file...), '\n')
++			}
++		}
++		if len(data) != 0 {
++			return data
++		}
++	}
++	return nil
++}
++
++// RootSource selects the pools behind the core's own TLS verification.
++type RootSource uint8
++
++const (
++	RootsDefault RootSource = iota // tls.ca-roots absent: mihomo's pool, unchanged
++	RootsBoth                      // the system pool plus the bundled roots
++	RootsBundle                    // only the bundled roots, CAs installed on the device are ignored
++	RootsSystem                    // only the system pool
++)
++
++func (s RootSource) String() string {
++	switch s {
++	case RootsBoth:
++		return "both"
++	case RootsBundle:
++		return "bundle"
++	case RootsSystem:
++		return "system"
++	default:
++		return ""
++	}
++}
++
++// ParseRootSource parses the tls.ca-roots option, "" (absent) is RootsDefault.
++func ParseRootSource(s string) (RootSource, error) {
++	switch strings.ToLower(strings.TrimSpace(s)) {
++	case "":
++		return RootsDefault, nil
++	case "both":
++		return RootsBoth, nil
++	case "bundle":
++		return RootsBundle, nil
++	case "system":
++		return RootsSystem, nil
++	}
++	return RootsDefault, fmt.Errorf("unknown ca-roots %q, expected both, bundle or system", s)
++}
++
++// RootPolicy is the root CA policy of the core's TLS clients; the zero value is mihomo's behaviour.
++type RootPolicy struct {
++	Source RootSource
++	// Denylist (tls.ca-denylist: true) rejects chains through the state interception CAs of
++	// denylist.go, whether the system pool or the bundle has them.
++	Denylist bool
++}
++
++// IsDefault reports whether p changes nothing.
++func (p RootPolicy) IsDefault() bool { return p == RootPolicy{} }
++
++var rootPolicy RootPolicy
++
++// customSPKI holds the SubjectPublicKeyInfo hashes of the tls.custom-certifactes, chains anchored at
++// them are exempt from the denylist. It is replaced, never modified in place.
++var customSPKI map[[sha256.Size]byte]struct{}
++
++// SetRootPolicy sets the policy the next ResetCertificate builds the pool with.
++func SetRootPolicy(policy RootPolicy) {
++	mutex.Lock()
++	defer mutex.Unlock()
++	rootPolicy = policy
++}
++
++// CurrentRootPolicy returns the policy of the installed pool.
++func CurrentRootPolicy() RootPolicy {
++	mutex.RLock()
++	defer mutex.RUnlock()
++	return rootPolicy
++}
++
++// DenylistEnabled reports whether tls.ca-denylist is on. TLS clients that do not go through
++// GetTLSConfig check it before they install CheckChains, so a config without the key keeps their
++// tls.Config exactly as mihomo builds it.
++func DenylistEnabled() bool {
++	return CurrentRootPolicy().Denylist
++}
++
++// decodeCertificate returns the certificates of a tls.custom-certifactes entry, PEM or a single DER,
++// accepting what mihomo's AddCertificate accepts.
++func decodeCertificate(certificate string) ([]*x509.Certificate, error) {
++	if certificate == "" {
++		return nil, fmt.Errorf("certificate is empty")
++	}
++	certs := parseCertificates([]byte(certificate))
++	if len(certs) == 0 {
++		cert, err := x509.ParseCertificate([]byte(certificate))
++		if err != nil {
++			return nil, fmt.Errorf("add certificate failed")
++		}
++		certs = append(certs, cert)
++	}
++	return certs, nil
++}
++
++// parseCertificates returns the certificates of the PEM blocks in data like AppendCertsFromPEM,
++// skipping the blocks it cannot parse.
++func parseCertificates(data []byte) (certs []*x509.Certificate) {
++	for len(data) > 0 {
++		var block *pem.Block
++		block, data = pem.Decode(data)
++		if block == nil {
++			break
++		}
++		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
++			continue
++		}
++		if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
++			certs = append(certs, cert)
++		}
++	}
++	return
++}
++
++// Roots is a root pool with the policy and the tls.custom-certifactes it was built from. Most proxies
++// keep the pool GetTLSConfig or GetCertPool gave them when they were built, so a config with a policy
++// builds its Roots and installs them with SwapRoots before its proxies are parsed.
++type Roots struct {
++	pool   *x509.CertPool
++	policy RootPolicy
++	custom map[[sha256.Size]byte]struct{}
++}
++
++// NewRoots builds the pool of policy with certificates on top without installing it. The certificates
++// that cannot be decoded are left out and returned in errs.
++func NewRoots(policy RootPolicy, certificates []string) (r *Roots, errs []error) {
++	r = &Roots{pool: buildPool(policy), policy: policy}
++	for _, certificate := range certificates {
++		certs, err := decodeCertificate(certificate)
++		if err != nil {
++			errs = append(errs, fmt.Errorf("%s\nadd error: %w", certificate, err))
++			continue
++		}
++		if r.custom == nil {
++			r.custom = make(map[[sha256.Size]byte]struct{}, len(certs))
++		}
++		for _, cert := range certs {
++			r.pool.AddCert(cert)
++			r.custom[spkiHash(cert)] = struct{}{}
++		}
++	}
++	return
++}
++
++// SwapRoots installs r and returns the roots it replaced, so they can be put back. nil is the default
++// policy without custom certificates.
++func SwapRoots(r *Roots) (prev *Roots) {
++	mutex.Lock()
++	defer mutex.Unlock()
++	prev = &Roots{pool: globalCertPool, policy: rootPolicy, custom: customSPKI}
++	if r == nil {
++		r = &Roots{}
++	}
++	// a nil pool is built by the next GetCertPool, with no custom certificates
++	globalCertPool, rootPolicy, customSPKI = r.pool, r.policy, r.custom
++	return prev
++}
++
++// CurrentRoots returns the installed roots, for a caller that parses a config it does not apply and puts
++// them back with SwapRoots.
++func CurrentRoots() *Roots {
++	mutex.RLock()
++	defer mutex.RUnlock()
++	return &Roots{pool: globalCertPool, policy: rootPolicy, custom: customSPKI}
++}
++
++// buildPool returns the pool of policy. RootsDefault without the denylist is mihomo's
++// initializeCertPool, byte for byte in effect.
++func buildPool(policy RootPolicy) (pool *x509.CertPool) {
++	useSystem, useBundle, roots := !DisableSystemCa, !DisableEmbedCa, _CaCertificates
++	switch policy.Source {
++	case RootsBoth:
++		// DISABLE_SYSTEM_CA and DISABLE_EMBED_CA still narrow it, as in Citrus
++		roots = bundle()
++	case RootsBundle:
++		useSystem, useBundle, roots = false, true, bundle()
++	case RootsSystem:
++		useSystem, useBundle = true, false
++	}
++
++	var err error
++	if useSystem {
++		// The system pool cannot be filtered (on Windows and macOS it is the platform verifier),
++		// CheckChains rejects its denylisted CAs after the verification instead.
++		pool, err = x509.SystemCertPool()
++		if err != nil {
++			pool = x509.NewCertPool()
++		}
++	} else {
++		pool = x509.NewCertPool()
++	}
++	if useBundle {
++		if policy.Denylist {
++			appendBundle(pool, roots)
++		} else {
++			pool.AppendCertsFromPEM(roots)
++		}
++	}
++	return pool
++}
++
++// appendBundle adds the certificates of bundle to pool, leaving out the denylisted ones, and returns
++// how many it added.
++func appendBundle(pool *x509.CertPool, bundle []byte) (n int) {
++	for _, cert := range parseCertificates(bundle) {
++		if denylistedName(cert) != "" {
++			continue
++		}
++		pool.AddCert(cert)
++		n++
++	}
++	return
++}
++
++// rememberCustom records the SPKI hashes of a certificate AddCertificate took, so chains anchored at
++// it are exempt from the denylist. Called with mutex held.
++func rememberCustom(certificate string) {
++	certs, err := decodeCertificate(certificate)
++	if err != nil {
++		return
++	}
++	custom := make(map[[sha256.Size]byte]struct{}, len(customSPKI)+len(certs))
++	for hash := range customSPKI {
++		custom[hash] = struct{}{}
++	}
++	for _, cert := range certs {
++		custom[spkiHash(cert)] = struct{}{}
++	}
++	customSPKI = custom
++}
+diff --git a/component/ca/policy_test.go b/component/ca/policy_test.go
+new file mode 100644
+index 00000000..4cea6645
+--- /dev/null
++++ b/component/ca/policy_test.go
+@@ -0,0 +1,365 @@
++package ca
++
++// ClashFest core patch 0047: tests of the opt-in root CA policy (after Citrus component/ca/policy_test.go).
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/sha256"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"errors"
++	"math/big"
++	"net"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/metacubex/tls"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++const policyServerName = "policy.example.test"
++
++type testPKI struct {
++	root    *x509.Certificate
++	rootPEM string
++	leaf    tls.Certificate
++}
++
++func newTestPKI(t *testing.T) *testPKI {
++	t.Helper()
++	now := time.Now()
++	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	rootTemplate := &x509.Certificate{
++		SerialNumber:          big.NewInt(1),
++		Subject:               pkix.Name{CommonName: "Policy Test Root"},
++		NotBefore:             now.Add(-time.Hour),
++		NotAfter:              now.Add(time.Hour),
++		IsCA:                  true,
++		BasicConstraintsValid: true,
++		KeyUsage:              x509.KeyUsageCertSign,
++	}
++	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey)
++	require.NoError(t, err)
++	root, err := x509.ParseCertificate(rootDER)
++	require.NoError(t, err)
++
++	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
++		SerialNumber: big.NewInt(2),
++		Subject:      pkix.Name{CommonName: policyServerName},
++		DNSNames:     []string{policyServerName},
++		NotBefore:    now.Add(-time.Hour),
++		NotAfter:     now.Add(time.Hour),
++		KeyUsage:     x509.KeyUsageDigitalSignature,
++		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++	}, root, &leafKey.PublicKey, rootKey)
++	require.NoError(t, err)
++
++	return &testPKI{
++		root:    root,
++		rootPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})),
++		leaf:    tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey},
++	}
++}
++
++// denylist puts the test root on the denylist for the duration of the test.
++func (p *testPKI) denylist(t *testing.T) {
++	hash := spkiHash(p.root)
++	denylistedSPKI[hash] = "Policy Test Root"
++	t.Cleanup(func() { delete(denylistedSPKI, hash) })
++}
++
++// handshake runs a TLS handshake of a client built by GetTLSConfig against a server holding the leaf.
++func (p *testPKI) handshake(t *testing.T, opt Option) error {
++	t.Helper()
++	if opt.TLSConfig == nil {
++		opt.TLSConfig = &tls.Config{}
++	}
++	opt.TLSConfig.ServerName = policyServerName
++	clientConfig, err := GetTLSConfig(opt)
++	require.NoError(t, err)
++
++	// a loopback socket, not net.Pipe: a client that fails verification writes its alert while the
++	// server may still be writing, which deadlocks an unbuffered pipe
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer ln.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	defer cancel()
++	go func() {
++		serverConn, err := ln.Accept()
++		if err != nil {
++			return
++		}
++		defer serverConn.Close()
++		server := tls.Server(serverConn, &tls.Config{Certificates: []tls.Certificate{p.leaf}})
++		_ = server.HandshakeContext(ctx)
++	}()
++	clientConn, err := net.Dial("tcp", ln.Addr().String())
++	require.NoError(t, err)
++	defer clientConn.Close()
++	return tls.Client(clientConn, clientConfig).HandshakeContext(ctx)
++}
++
++// testBundle is a bundle of three roots that no test chain ends in.
++func testBundle(t *testing.T) (bundle []byte) {
++	t.Helper()
++	for i := 0; i < 3; i++ {
++		bundle = append(bundle, newTestPKI(t).rootPEM...)
++	}
++	return
++}
++
++// usePolicy installs the policy and bundle for the test and puts the defaults back afterwards.
++func usePolicy(t *testing.T, policy RootPolicy, bundle []byte) {
++	t.Cleanup(func() {
++		bundlePEM = _CaCertificates
++		SetRootPolicy(RootPolicy{})
++		ResetCertificate()
++	})
++	bundlePEM = bundle
++	SetRootPolicy(policy)
++	ResetCertificate()
++}
++
++func TestParseRootSource(t *testing.T) {
++	for in, want := range map[string]RootSource{"": RootsDefault, "both": RootsBoth, "Bundle": RootsBundle, " system ": RootsSystem} {
++		got, err := ParseRootSource(in)
++		require.NoError(t, err, in)
++		assert.Equal(t, want, got, in)
++	}
++	_, err := ParseRootSource("builtin")
++	assert.Error(t, err)
++}
++
++func TestBundleAvailable(t *testing.T) {
++	usePolicy(t, RootPolicy{}, nil)
++	assert.False(t, BundleAvailable())
++	usePolicy(t, RootPolicy{}, []byte("# no certificate here"))
++	assert.False(t, BundleAvailable())
++	usePolicy(t, RootPolicy{}, testBundle(t))
++	assert.True(t, BundleAvailable())
++}
++
++// A build without a bundle takes the roots of the system image, the first store that has any.
++func TestBundleFallsBackToPlatformRoots(t *testing.T) {
++	pki := newTestPKI(t)
++	image := t.TempDir()
++	require.NoError(t, os.WriteFile(filepath.Join(image, "0123abcd.0"), []byte(pki.rootPEM), 0o644))
++	old := androidRootDirs
++	androidRootDirs = []string{filepath.Join(image, "missing"), t.TempDir(), image}
++	t.Cleanup(func() { androidRootDirs = old })
++
++	usePolicy(t, RootPolicy{Source: RootsBundle}, nil)
++	assert.True(t, BundleAvailable())
++	assert.NoError(t, pki.handshake(t, Option{}))
++	// the bundle of the build comes first
++	usePolicy(t, RootPolicy{Source: RootsBundle}, testBundle(t))
++	var unknown x509.UnknownAuthorityError
++	assert.ErrorAs(t, pki.handshake(t, Option{}), &unknown)
++}
++
++func TestDenylistKnownRoots(t *testing.T) {
++	files, err := filepath.Glob(filepath.Join("testdata", "denylist", "*.pem"))
++	require.NoError(t, err)
++	require.NotEmpty(t, files)
++	for _, file := range files {
++		data, err := os.ReadFile(file)
++		require.NoError(t, err)
++		certs := parseCertificates(data)
++		require.Len(t, certs, 1, file)
++		assert.NotEmpty(t, denylistedName(certs[0]), "%s (%s) is not denylisted", file, certs[0].Subject)
++	}
++}
++
++// Without tls.ca-roots and tls.ca-denylist nothing changes: mihomo's pool, no VerifyConnection, and a
++// denylisted root the pool has is trusted.
++func TestDefaultPolicyIsVanilla(t *testing.T) {
++	pki := newTestPKI(t)
++	pki.denylist(t)
++	usePolicy(t, RootPolicy{}, testBundle(t))
++
++	if system, err := x509.SystemCertPool(); err == nil && !DisableSystemCa {
++		vanilla := system
++		if !DisableEmbedCa {
++			vanilla.AppendCertsFromPEM(_CaCertificates)
++		}
++		assert.True(t, GetCertPool().Equal(vanilla), "the default policy must build mihomo's pool")
++	}
++	config, err := GetTLSConfig(Option{TLSConfig: &tls.Config{}})
++	require.NoError(t, err)
++	assert.Nil(t, config.VerifyConnection)
++	assert.False(t, DenylistEnabled())
++
++	GetCertPool().AddCert(pki.root)
++	assert.NoError(t, pki.handshake(t, Option{}))
++	assert.NoError(t, pki.handshake(t, Option{NameCertVerify: policyServerName}))
++}
++
++func TestDenylistedBundledRootLeftOut(t *testing.T) {
++	pki := newTestPKI(t)
++	pki.denylist(t)
++	usePolicy(t, RootPolicy{Source: RootsBundle, Denylist: true}, []byte(pki.rootPEM))
++
++	// left out of the bundled pool, so the chain does not verify at all
++	var unknown x509.UnknownAuthorityError
++	assert.ErrorAs(t, pki.handshake(t, Option{}), &unknown)
++
++	usePolicy(t, RootPolicy{Source: RootsBundle}, []byte(pki.rootPEM))
++	assert.NoError(t, pki.handshake(t, Option{}))
++}
++
++func TestDenylistedSystemRootRejected(t *testing.T) {
++	pki := newTestPKI(t)
++	pki.denylist(t)
++	// A root the system pool has: the pool cannot be filtered, the check runs after the verification.
++	addSystemRoot := func() { GetCertPool().AddCert(pki.root) }
++
++	usePolicy(t, RootPolicy{Denylist: true}, nil)
++	addSystemRoot()
++	var distrusted *DistrustedError
++	require.ErrorAs(t, pki.handshake(t, Option{}), &distrusted)
++	assert.Equal(t, "Policy Test Root", distrusted.Name)
++	assert.ErrorAs(t, pki.handshake(t, Option{NameCertVerify: policyServerName}), &distrusted)
++
++	// a caller's own VerifyConnection runs after the check, and only when it passes
++	called := false
++	callerVerify := func(tls.ConnectionState) error {
++		called = true
++		return nil
++	}
++	assert.ErrorAs(t, pki.handshake(t, Option{TLSConfig: &tls.Config{VerifyConnection: callerVerify}}), &distrusted)
++	assert.False(t, called)
++
++	// pinning and skip-cert-verify trust the server explicitly
++	assert.NoError(t, pki.handshake(t, Option{Fingerprint: CalculateFingerprint(pki.leaf.Certificate[0])}))
++	assert.NoError(t, pki.handshake(t, Option{TLSConfig: &tls.Config{InsecureSkipVerify: true}}))
++
++	// tls.ca-roots alone does not turn the denylist on
++	usePolicy(t, RootPolicy{Source: RootsSystem}, nil)
++	addSystemRoot()
++	assert.NoError(t, pki.handshake(t, Option{}))
++	assert.NoError(t, pki.handshake(t, Option{NameCertVerify: policyServerName}))
++
++	usePolicy(t, RootPolicy{Denylist: true}, nil)
++	addSystemRoot()
++	callerErr := errors.New("caller")
++	assert.ErrorAs(t, pki.handshake(t, Option{TLSConfig: &tls.Config{VerifyConnection: func(tls.ConnectionState) error {
++		return callerErr
++	}}}), &distrusted)
++
++	// a clean chain reaches the caller's VerifyConnection, and its error is returned
++	clean := newTestPKI(t)
++	GetCertPool().AddCert(clean.root)
++	assert.ErrorIs(t, clean.handshake(t, Option{TLSConfig: &tls.Config{VerifyConnection: func(tls.ConnectionState) error {
++		return callerErr
++	}}}), callerErr)
++	assert.NoError(t, clean.handshake(t, Option{TLSConfig: &tls.Config{VerifyConnection: callerVerify}}))
++	assert.True(t, called, "the caller's VerifyConnection is wrapped, not replaced")
++}
++
++func TestCustomCertificateExemptFromDenylist(t *testing.T) {
++	pki := newTestPKI(t)
++	pki.denylist(t)
++	usePolicy(t, RootPolicy{Denylist: true}, nil)
++	// tls.custom-certifactes is an explicit choice, it wins over the denylist
++	require.NoError(t, AddCertificate(pki.rootPEM))
++	assert.NoError(t, pki.handshake(t, Option{}))
++	assert.NoError(t, pki.handshake(t, Option{NameCertVerify: policyServerName}))
++
++	// and is forgotten on reload
++	ResetCertificate()
++	GetCertPool().AddCert(pki.root)
++	var distrusted *DistrustedError
++	assert.ErrorAs(t, pki.handshake(t, Option{}), &distrusted)
++}
++
++func TestCustomCertificateWithBundleOnly(t *testing.T) {
++	pki := newTestPKI(t)
++	usePolicy(t, RootPolicy{Source: RootsBundle}, testBundle(t))
++	var unknown x509.UnknownAuthorityError
++	require.ErrorAs(t, pki.handshake(t, Option{}), &unknown)
++
++	require.NoError(t, AddCertificate(pki.rootPEM))
++	assert.NoError(t, pki.handshake(t, Option{}))
++}
++
++func TestRootSourcePools(t *testing.T) {
++	bundle := testBundle(t)
++	bundled := x509.NewCertPool()
++	require.Greater(t, appendBundle(bundled, bundle), 2)
++	system, err := x509.SystemCertPool()
++	if err != nil {
++		t.Skipf("no system pool: %v", err)
++	}
++
++	usePolicy(t, RootPolicy{Source: RootsBundle}, bundle)
++	assert.True(t, GetCertPool().Equal(bundled), "bundle must ignore the system pool")
++
++	usePolicy(t, RootPolicy{Source: RootsSystem}, bundle)
++	assert.True(t, GetCertPool().Equal(system), "system must ignore the bundle")
++
++	if !DisableSystemCa && !DisableEmbedCa {
++		both, _ := x509.SystemCertPool()
++		both.AppendCertsFromPEM(bundle)
++		usePolicy(t, RootPolicy{Source: RootsBoth}, bundle)
++		assert.True(t, GetCertPool().Equal(both))
++		assert.False(t, GetCertPool().Equal(bundled))
++	}
++}
++
++func TestCheckChains(t *testing.T) {
++	pki := newTestPKI(t)
++	pki.denylist(t)
++	clean := []*x509.Certificate{leafCert, intermediateCert, rootCert}
++	distrusted := []*x509.Certificate{leafCert, pki.root}
++
++	usePolicy(t, RootPolicy{}, nil)
++	assert.NoError(t, CheckChains([][]*x509.Certificate{distrusted}), "the denylist is off without the key")
++
++	usePolicy(t, RootPolicy{Denylist: true}, nil)
++	assert.NoError(t, CheckChains(nil))
++	assert.NoError(t, CheckChains([][]*x509.Certificate{clean}))
++	// one clean chain is enough, a cross-signed server keeps working
++	assert.NoError(t, CheckChains([][]*x509.Certificate{distrusted, clean}))
++	var target *DistrustedError
++	assert.ErrorAs(t, CheckChains([][]*x509.Certificate{distrusted}), &target)
++}
++
++func TestNewRootsAndSwap(t *testing.T) {
++	pki := newTestPKI(t)
++	pki.denylist(t)
++	usePolicy(t, RootPolicy{}, nil)
++	installed := GetCertPool()
++
++	roots, errs := NewRoots(RootPolicy{Source: RootsBundle, Denylist: true}, []string{pki.rootPEM, "not a certificate"})
++	assert.Len(t, errs, 1)
++	// built, not installed yet
++	assert.Same(t, installed, GetCertPool())
++	assert.False(t, DenylistEnabled())
++
++	prev := SwapRoots(roots)
++	assert.Same(t, roots.pool, GetCertPool())
++	assert.True(t, DenylistEnabled())
++	// the custom root is trusted and exempt from the denylist
++	assert.NoError(t, pki.handshake(t, Option{}))
++
++	SwapRoots(prev)
++	assert.Same(t, installed, GetCertPool())
++	var unknown x509.UnknownAuthorityError
++	assert.ErrorAs(t, pki.handshake(t, Option{}), &unknown)
++
++	// nil is the default policy, built by the next GetCertPool
++	SwapRoots(nil)
++	assert.True(t, CurrentRootPolicy().IsDefault())
++	assert.NotNil(t, GetCertPool())
++}
+diff --git a/component/ca/testdata/denylist/kz_isca_2021.pem b/component/ca/testdata/denylist/kz_isca_2021.pem
+new file mode 100644
+index 00000000..06da243f
+--- /dev/null
++++ b/component/ca/testdata/denylist/kz_isca_2021.pem
+@@ -0,0 +1,120 @@
++Certificate:
++    Data:
++        Version: 3 (0x2)
++        Serial Number: 2524629941048074238 (0x2309498e297c5ffe)
++    Signature Algorithm: sha256WithRSAEncryption
++        Issuer: C=KZ, ST=Nur-Sultan, L=Nur-Sultan, O=ISCA, CN=Information Security Certification Authority
++        Validity
++            Not Before: Apr 28 13:18:00 2021 GMT
++            Not After : Apr 28 13:18:00 2031 GMT
++        Subject: C=KZ, ST=Nur-Sultan, L=Nur-Sultan, O=ISCA, CN=Information Security Certification Authority
++        Subject Public Key Info:
++            Public Key Algorithm: rsaEncryption
++                Public-Key: (4096 bit)
++                Modulus:
++                    00:c9:ec:d8:99:2c:25:5c:63:8a:a2:e9:4d:9b:d0:
++                    36:77:34:8f:ed:84:60:31:47:63:b7:94:97:8e:e0:
++                    63:ea:a6:46:f4:9c:35:39:62:6a:4b:2e:6a:0c:ba:
++                    4e:5d:41:29:0b:a0:ab:d4:41:f9:7f:ea:09:30:f1:
++                    0b:48:e0:24:bc:db:3d:2b:77:c3:b7:d1:63:65:40:
++                    77:3d:f6:0a:83:2f:13:44:42:de:4a:92:22:8a:58:
++                    8c:16:7c:a1:41:60:af:f6:f7:c4:b3:3d:62:11:0a:
++                    86:37:15:64:8b:46:69:f5:5b:3d:28:e9:1c:94:6d:
++                    c3:13:15:4d:7f:32:e9:ad:95:ea:c5:4e:75:b7:a2:
++                    6e:e7:12:a3:81:21:af:84:38:d6:2e:17:c4:ab:7c:
++                    a6:c4:b7:7f:cd:73:e0:54:68:31:b7:2b:bd:a4:03:
++                    29:3d:fb:b1:f8:e1:b9:3f:94:1e:bf:8e:da:32:97:
++                    86:95:e5:10:f6:7e:e7:32:09:c1:b1:07:d9:d7:b6:
++                    83:20:42:d6:d2:41:90:72:cd:86:0a:48:20:4c:19:
++                    78:9a:fd:92:dc:3e:cf:84:4a:61:88:95:dc:ee:3c:
++                    66:dd:89:e7:a4:1c:16:a8:ff:43:72:83:ec:43:a1:
++                    4e:97:2a:fa:76:38:2f:f4:dc:89:ff:fa:f9:ec:f3:
++                    bd:3a:f7:79:a9:1a:0a:9f:ef:10:ec:a6:42:5a:6d:
++                    dd:79:3e:eb:0b:95:ab:12:52:f8:54:3d:0b:f2:d9:
++                    a5:df:ae:35:a3:1a:09:5f:0e:b7:57:d8:63:6c:5e:
++                    98:98:1c:dc:9c:7a:79:95:e4:05:8c:a9:4a:cc:c4:
++                    e5:9a:51:37:af:02:44:2e:9e:68:3c:13:6d:46:df:
++                    57:fa:08:a3:fc:ad:e5:41:b9:4b:65:07:20:3b:85:
++                    3c:6f:f8:ae:89:1d:d3:f3:73:5a:79:52:b6:86:ec:
++                    8a:21:cf:2b:ca:41:70:9f:96:f0:ae:4d:18:aa:e8:
++                    7f:b5:8a:5a:75:4e:c4:9c:14:01:4d:e5:ef:e3:4a:
++                    52:55:e6:53:36:3b:9d:5a:fe:5c:59:86:f9:f2:af:
++                    b7:2b:6d:e8:7c:15:4e:82:5e:56:bf:df:36:d2:3f:
++                    9a:c3:fc:02:cb:f9:81:eb:28:78:92:27:49:a1:9a:
++                    05:f6:19:d7:79:7d:c7:0c:8d:79:74:46:b8:55:e0:
++                    b3:36:a1:2b:9a:a1:37:d4:2d:a7:1a:46:5e:f0:97:
++                    9f:8f:3e:89:4b:38:00:4e:dd:27:f2:51:46:4e:d6:
++                    55:a2:b7:45:62:07:94:4d:d0:1b:4d:d7:18:b9:e7:
++                    60:ee:fa:94:68:9f:b1:86:e7:54:85:2b:7e:2f:ed:
++                    2e:78:8d
++                Exponent: 65537 (0x10001)
++        X509v3 extensions:
++            X509v3 Basic Constraints: critical
++                CA:TRUE
++            X509v3 Subject Key Identifier: 
++                26:7E:99:7C:CD:7B:8E:88:AC:3D:A9:72:CB:D4:B5:62:5D:2B:0D:6A
++            X509v3 Key Usage: critical
++                Certificate Sign, CRL Sign
++    Signature Algorithm: sha256WithRSAEncryption
++         80:d5:ef:93:7f:b6:bb:5f:7d:34:19:21:f3:70:90:d6:c0:f0:
++         94:de:35:36:d9:f4:fe:6a:2f:f7:c4:64:02:b6:1f:27:fc:d3:
++         6e:19:e7:cb:8c:18:b9:53:0d:e7:84:1b:a7:f0:4e:8f:7f:e4:
++         15:61:a7:ad:7d:11:fa:5b:60:f7:c4:53:08:9f:01:43:65:43:
++         ce:ee:5a:30:cb:2e:c1:06:a8:e6:69:b8:06:fe:27:90:0e:a0:
++         6a:da:da:a5:d6:80:c2:3f:e8:22:3b:5d:de:b4:c1:8a:89:bb:
++         95:1b:db:77:b8:c6:f6:a8:38:dd:80:e0:2c:90:4c:e0:e2:20:
++         8c:08:00:6f:4e:6e:87:89:a2:69:88:8c:23:ea:e0:2a:33:7d:
++         f8:c5:58:20:d9:68:8e:30:2b:f3:34:59:25:29:d4:f2:35:d6:
++         56:fc:99:4f:61:16:d3:1d:2a:18:4f:33:fa:5a:9b:69:72:c2:
++         82:51:a8:a5:69:c3:ca:47:40:6b:80:85:f0:a9:98:6a:4c:b5:
++         86:83:10:47:6a:de:19:13:d4:ff:bb:42:25:7b:c4:34:f1:4d:
++         ae:71:e5:59:77:41:a8:28:3a:5c:e4:28:b1:4b:b2:4c:8b:50:
++         6d:c2:2a:b5:88:19:ef:3a:ba:45:8a:d8:5c:bd:22:5b:50:39:
++         cf:57:c5:52:b7:cc:34:c2:39:3e:df:60:ff:fa:f0:5c:02:ac:
++         08:36:43:ac:2f:61:f1:d1:b8:6e:f0:54:04:ae:b0:0d:b2:bd:
++         e8:ca:ab:d0:c8:f7:31:1e:24:41:82:7d:cc:67:de:96:be:85:
++         64:c4:4d:72:65:10:15:b3:2b:4b:d8:a3:95:e7:3c:12:42:b1:
++         cc:b6:09:5b:12:dc:43:74:1c:e9:4b:03:7b:d1:98:3b:af:0e:
++         7b:08:9f:45:85:b5:4a:d6:89:6d:c7:be:7d:9a:75:fc:5c:6d:
++         ea:22:0e:3e:8e:ff:1f:d1:14:ec:47:a7:aa:78:b4:d8:45:cb:
++         89:0a:df:56:78:84:f3:78:f1:4a:d4:be:60:03:fb:6a:1c:c8:
++         4e:aa:bc:84:ee:bd:4c:78:ac:2e:da:e1:16:aa:d5:0b:5a:89:
++         26:3f:b7:54:a4:0a:a2:0a:bf:2b:b0:41:0b:fa:8b:4c:6e:f3:
++         40:8a:e2:f2:8d:b6:2d:74:f6:d9:36:5e:42:68:eb:16:54:f2:
++         5e:a4:28:93:ae:1e:88:6c:40:e4:15:64:b7:70:8e:cd:16:02:
++         52:eb:d5:01:34:27:5d:81:ff:fb:40:cd:f4:90:06:68:98:57:
++         24:a8:59:15:b9:16:2a:cc:9f:96:83:61:a2:e0:75:09:2d:06:
++         cf:71:66:a9:78:bb:c5:b1
++-----BEGIN CERTIFICATE-----
++MIIFvjCCA6agAwIBAgIIIwlJjil8X/4wDQYJKoZIhvcNAQELBQAwfTELMAkGA1UE
++BhMCS1oxEzARBgNVBAgTCk51ci1TdWx0YW4xEzARBgNVBAcTCk51ci1TdWx0YW4x
++DTALBgNVBAoTBElTQ0ExNTAzBgNVBAMTLEluZm9ybWF0aW9uIFNlY3VyaXR5IENl
++cnRpZmljYXRpb24gQXV0aG9yaXR5MB4XDTIxMDQyODEzMTgwMFoXDTMxMDQyODEz
++MTgwMFowfTELMAkGA1UEBhMCS1oxEzARBgNVBAgTCk51ci1TdWx0YW4xEzARBgNV
++BAcTCk51ci1TdWx0YW4xDTALBgNVBAoTBElTQ0ExNTAzBgNVBAMTLEluZm9ybWF0
++aW9uIFNlY3VyaXR5IENlcnRpZmljYXRpb24gQXV0aG9yaXR5MIICIjANBgkqhkiG
++9w0BAQEFAAOCAg8AMIICCgKCAgEAyezYmSwlXGOKoulNm9A2dzSP7YRgMUdjt5SX
++juBj6qZG9Jw1OWJqSy5qDLpOXUEpC6Cr1EH5f+oJMPELSOAkvNs9K3fDt9FjZUB3
++PfYKgy8TRELeSpIiiliMFnyhQWCv9vfEsz1iEQqGNxVki0Zp9Vs9KOkclG3DExVN
++fzLprZXqxU51t6Ju5xKjgSGvhDjWLhfEq3ymxLd/zXPgVGgxtyu9pAMpPfux+OG5
++P5Qev47aMpeGleUQ9n7nMgnBsQfZ17aDIELW0kGQcs2GCkggTBl4mv2S3D7PhEph
++iJXc7jxm3YnnpBwWqP9DcoPsQ6FOlyr6djgv9NyJ//r57PO9Ovd5qRoKn+8Q7KZC
++Wm3deT7rC5WrElL4VD0L8tml3641oxoJXw63V9hjbF6YmBzcnHp5leQFjKlKzMTl
++mlE3rwJELp5oPBNtRt9X+gij/K3lQblLZQcgO4U8b/iuiR3T83NaeVK2huyKIc8r
++ykFwn5bwrk0Yquh/tYpadU7EnBQBTeXv40pSVeZTNjudWv5cWYb58q+3K23ofBVO
++gl5Wv9820j+aw/wCy/mB6yh4kidJoZoF9hnXeX3HDI15dEa4VeCzNqErmqE31C2n
++GkZe8Jefjz6JSzgATt0n8lFGTtZVordFYgeUTdAbTdcYuedg7vqUaJ+xhudUhSt+
++L+0ueI0CAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUJn6ZfM17
++joisPalyy9S1Yl0rDWowDgYDVR0PAQH/BAQDAgEGMA0GCSqGSIb3DQEBCwUAA4IC
++AQCA1e+Tf7a7X300GSHzcJDWwPCU3jU22fT+ai/3xGQCth8n/NNuGefLjBi5Uw3n
++hBun8E6Pf+QVYaetfRH6W2D3xFMInwFDZUPO7lowyy7BBqjmabgG/ieQDqBq2tql
++1oDCP+giO13etMGKibuVG9t3uMb2qDjdgOAskEzg4iCMCABvTm6HiaJpiIwj6uAq
++M334xVgg2WiOMCvzNFklKdTyNdZW/JlPYRbTHSoYTzP6WptpcsKCUailacPKR0Br
++gIXwqZhqTLWGgxBHat4ZE9T/u0Ile8Q08U2uceVZd0GoKDpc5CixS7JMi1Btwiq1
++iBnvOrpFithcvSJbUDnPV8VSt8w0wjk+32D/+vBcAqwINkOsL2Hx0bhu8FQErrAN
++sr3oyqvQyPcxHiRBgn3MZ96WvoVkxE1yZRAVsytL2KOV5zwSQrHMtglbEtxDdBzp
++SwN70Zg7rw57CJ9FhbVK1oltx759mnX8XG3qIg4+jv8f0RTsR6eqeLTYRcuJCt9W
++eITzePFK1L5gA/tqHMhOqryE7r1MeKwu2uEWqtULWokmP7dUpAqiCr8rsEEL+otM
++bvNAiuLyjbYtdPbZNl5CaOsWVPJepCiTrh6IbEDkFWS3cI7NFgJS69UBNCddgf/7
++QM30kAZomFckqFkVuRYqzJ+Wg2Gi4HUJLQbPcWapeLvFsQ==
++-----END CERTIFICATE-----
+diff --git a/component/ca/testdata/denylist/qaznet_trust_network.pem b/component/ca/testdata/denylist/qaznet_trust_network.pem
+new file mode 100644
+index 00000000..b15764c3
+--- /dev/null
++++ b/component/ca/testdata/denylist/qaznet_trust_network.pem
+@@ -0,0 +1,122 @@
++Certificate:
++    Data:
++        Version: 3 (0x2)
++        Serial Number:
++            3d:95:7f:ca:1f:8c:0f:c8:69:2c:01:99:4e:b5:52:31:03:5b:9d:f1
++        Signature Algorithm: sha256WithRSAEncryption
++        Issuer: C = KZ, CN = Qaznet Trust Network
++        Validity
++            Not Before: Feb  2 05:41:00 2016 GMT
++            Not After : Feb  2 05:41:00 2046 GMT
++        Subject: C = KZ, CN = Qaznet Trust Network
++        Subject Public Key Info:
++            Public Key Algorithm: rsaEncryption
++                RSA Public-Key: (4096 bit)
++                Modulus:
++                    00:ee:1d:b5:50:e8:ab:22:5a:4d:7f:74:20:47:28:
++                    93:52:74:4a:aa:b0:78:32:05:53:be:cf:c6:ab:ad:
++                    80:42:a0:fc:b0:17:b1:dc:af:9a:d8:59:86:ef:bc:
++                    56:5d:48:5b:bd:ce:0c:01:9f:dd:9d:7d:28:ce:26:
++                    7e:ee:25:7b:89:0a:78:b4:db:88:88:cc:40:3b:d4:
++                    51:d8:df:00:00:0c:99:b8:73:7e:27:b8:dc:0e:36:
++                    2c:1e:fa:97:44:bc:5e:a4:ae:3b:18:33:23:0d:3c:
++                    03:7d:bd:fb:a5:73:60:54:d8:64:9b:77:78:71:98:
++                    11:8e:54:97:58:f6:c5:57:a1:70:78:e7:66:c5:63:
++                    88:aa:1b:ac:e1:e4:df:ee:52:a0:22:38:54:33:08:
++                    83:b3:f1:b3:f5:d9:d3:4e:48:06:ea:23:a1:ef:ca:
++                    80:98:54:34:22:ac:40:01:9a:87:32:df:ab:11:cd:
++                    5a:5c:81:c2:fc:fd:8c:af:02:f4:cc:2a:fe:91:11:
++                    2f:d1:b5:1b:4f:01:c0:1e:5b:7e:77:2d:fe:f8:87:
++                    04:ed:bf:35:87:2e:90:69:b5:19:06:8e:c0:a7:15:
++                    1d:a6:e1:9c:ac:6b:11:3e:f5:a1:20:c5:93:36:3e:
++                    c5:13:a6:81:14:43:c0:8d:5a:b8:5c:f7:0e:09:f4:
++                    88:04:7f:40:d9:fc:a3:e4:f3:2e:78:cb:65:0b:30:
++                    fa:15:24:a4:6d:5b:b4:85:d8:72:ae:76:40:7b:46:
++                    f4:92:70:4b:13:9f:04:3a:f0:cf:3f:cf:0e:5a:83:
++                    6c:3e:cf:96:ca:46:40:42:8d:c5:5f:57:dd:53:7e:
++                    1d:a7:36:93:13:1f:86:a0:ca:99:f1:c6:f7:6d:56:
++                    ce:f8:d5:08:be:11:a7:bc:6e:bf:26:6a:10:21:88:
++                    e2:46:7b:e3:fc:ef:2a:a8:a8:26:da:08:e6:00:37:
++                    e5:8a:eb:8d:f0:b0:4e:97:6c:8d:59:ea:8b:8e:c6:
++                    00:33:d9:ab:f7:13:85:b3:c9:70:3c:20:97:a5:6f:
++                    ec:5a:a8:d5:b3:69:84:a1:e5:72:6c:60:62:d0:c2:
++                    32:7e:fd:dc:a8:88:a5:88:41:82:23:86:91:3f:4f:
++                    8f:9b:55:48:e8:95:68:6c:31:5b:c0:08:2f:ac:59:
++                    e2:52:e4:b1:98:31:55:51:c5:a8:33:e8:c4:14:de:
++                    e4:6d:e9:2e:12:29:d8:0f:13:84:41:54:ac:e5:62:
++                    b8:5b:8b:71:0c:6a:6e:74:6c:e6:ae:40:71:95:70:
++                    5a:5a:a7:ee:a8:6e:ee:d3:f3:ee:dc:9a:ba:6b:4b:
++                    fc:4e:3c:d5:44:98:13:70:69:48:d2:f3:54:50:87:
++                    c9:e7:a7
++                Exponent: 65537 (0x10001)
++        X509v3 extensions:
++            X509v3 Basic Constraints: critical
++                CA:TRUE
++            X509v3 Subject Key Identifier: 
++                F4:94:BF:DE:50:B6:DB:6B:24:3D:9E:F7:BE:3A:AE:36:D7:FB:0E:05
++            X509v3 Authority Key Identifier: 
++                keyid:F4:94:BF:DE:50:B6:DB:6B:24:3D:9E:F7:BE:3A:AE:36:D7:FB:0E:05
++
++            X509v3 Key Usage: critical
++                Non Repudiation, Certificate Sign, CRL Sign
++    Signature Algorithm: sha256WithRSAEncryption
++         b1:85:13:88:2d:2d:cc:ac:90:79:42:a1:24:ff:97:9e:16:d9:
++         db:86:fa:73:fd:c3:a7:b4:29:71:9c:3f:b4:01:80:ec:71:98:
++         9e:4f:ba:a7:f5:f5:d8:c9:14:b3:8d:9f:19:99:f1:46:45:44:
++         08:2c:f7:a9:45:eb:8d:2d:ed:c0:01:a7:06:8b:38:96:6f:95:
++         eb:f3:31:2c:26:b2:d0:3c:b5:f5:b3:43:df:94:19:87:eb:9d:
++         56:be:3a:11:2a:4e:9f:a5:4e:0b:46:3d:2b:4f:39:b5:11:42:
++         5a:d3:73:e8:8d:f3:09:48:12:75:ec:f7:4a:c9:f7:dd:1b:01:
++         24:8c:8f:4b:64:6c:70:18:ff:7a:55:cf:99:25:a9:47:17:b4:
++         09:0a:bb:2a:a2:c3:f2:e8:3b:e6:c2:03:b2:ad:96:c4:ca:87:
++         76:cb:71:96:e3:c9:7a:8b:4d:6d:f3:7d:b8:31:7d:63:47:2e:
++         a5:dd:f8:61:50:11:9d:13:f4:85:ce:58:10:e2:9a:32:87:03:
++         48:04:21:52:0f:db:74:7d:ce:c6:ad:e6:8f:ce:f6:b7:8b:1a:
++         86:11:60:41:0c:ce:6d:04:20:b7:af:44:bc:7c:d7:80:06:2e:
++         a4:a6:61:c7:c0:ed:9a:ac:ac:60:bf:e1:2a:a9:1a:33:5f:42:
++         02:ec:05:45:47:52:8a:87:27:06:99:16:50:8d:42:72:0f:b6:
++         b2:a0:58:69:09:d6:86:c8:fd:3d:94:f1:88:86:08:bc:56:c0:
++         7e:ec:38:a7:62:88:0a:55:44:42:41:82:c3:37:13:f7:85:c3:
++         f2:0c:5c:d0:5a:44:e1:ab:a5:2f:41:7d:44:25:6c:c4:53:67:
++         02:87:4d:98:74:d8:ad:95:e2:0d:fd:8c:b9:25:8a:98:0b:9c:
++         11:79:e9:34:64:f3:5f:f6:96:cf:96:24:4d:92:54:66:19:19:
++         3d:d5:58:6e:2f:27:c9:ae:b7:b0:69:6a:b8:82:75:04:52:40:
++         66:87:5e:c1:69:b8:d5:bd:5c:48:8b:4a:16:58:8d:51:f4:af:
++         5f:ba:2a:0c:cc:d2:60:5a:d3:e2:e3:ab:90:62:d2:fa:a5:45:
++         25:bc:00:b7:a5:ba:51:cd:dc:de:f6:08:a8:3e:99:29:a4:1d:
++         75:e8:dc:ed:ce:86:53:77:56:8e:fd:e2:3b:e1:1b:04:07:25:
++         27:a7:1e:97:a8:57:12:e2:40:04:d6:30:86:03:9e:ac:bf:da:
++         f7:bf:e1:41:26:04:bc:f2:d6:26:b5:4a:83:d7:5b:3c:d6:67:
++         80:a5:fa:53:e7:0e:84:e8:73:28:fb:ba:15:d0:bd:a5:a9:30:
++         e9:e6:42:66:5a:39:ed:ee
++-----BEGIN CERTIFICATE-----
++MIIFSTCCAzGgAwIBAgIUPZV/yh+MD8hpLAGZTrVSMQNbnfEwDQYJKoZIhvcNAQEL
++BQAwLDELMAkGA1UEBhMCS1oxHTAbBgNVBAMTFFFhem5ldCBUcnVzdCBOZXR3b3Jr
++MB4XDTE2MDIwMjA1NDEwMFoXDTQ2MDIwMjA1NDEwMFowLDELMAkGA1UEBhMCS1ox
++HTAbBgNVBAMTFFFhem5ldCBUcnVzdCBOZXR3b3JrMIICIjANBgkqhkiG9w0BAQEF
++AAOCAg8AMIICCgKCAgEA7h21UOirIlpNf3QgRyiTUnRKqrB4MgVTvs/Gq62AQqD8
++sBex3K+a2FmG77xWXUhbvc4MAZ/dnX0oziZ+7iV7iQp4tNuIiMxAO9RR2N8AAAyZ
++uHN+J7jcDjYsHvqXRLxepK47GDMjDTwDfb37pXNgVNhkm3d4cZgRjlSXWPbFV6Fw
++eOdmxWOIqhus4eTf7lKgIjhUMwiDs/Gz9dnTTkgG6iOh78qAmFQ0IqxAAZqHMt+r
++Ec1aXIHC/P2MrwL0zCr+kREv0bUbTwHAHlt+dy3++IcE7b81hy6QabUZBo7ApxUd
++puGcrGsRPvWhIMWTNj7FE6aBFEPAjVq4XPcOCfSIBH9A2fyj5PMueMtlCzD6FSSk
++bVu0hdhyrnZAe0b0knBLE58EOvDPP88OWoNsPs+WykZAQo3FX1fdU34dpzaTEx+G
++oMqZ8cb3bVbO+NUIvhGnvG6/JmoQIYjiRnvj/O8qqKgm2gjmADfliuuN8LBOl2yN
++WeqLjsYAM9mr9xOFs8lwPCCXpW/sWqjVs2mEoeVybGBi0MIyfv3cqIiliEGCI4aR
++P0+Pm1VI6JVobDFbwAgvrFniUuSxmDFVUcWoM+jEFN7kbekuEinYDxOEQVSs5WK4
++W4txDGpudGzmrkBxlXBaWqfuqG7u0/Pu3Jq6a0v8TjzVRJgTcGlI0vNUUIfJ56cC
++AwEAAaNjMGEwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQU9JS/3lC222skPZ73
++vjquNtf7DgUwHwYDVR0jBBgwFoAU9JS/3lC222skPZ73vjquNtf7DgUwDgYDVR0P
++AQH/BAQDAgFGMA0GCSqGSIb3DQEBCwUAA4ICAQCxhROILS3MrJB5QqEk/5eeFtnb
++hvpz/cOntClxnD+0AYDscZieT7qn9fXYyRSzjZ8ZmfFGRUQILPepReuNLe3AAacG
++iziWb5Xr8zEsJrLQPLX1s0PflBmH651WvjoRKk6fpU4LRj0rTzm1EUJa03PojfMJ
++SBJ17PdKyffdGwEkjI9LZGxwGP96Vc+ZJalHF7QJCrsqosPy6DvmwgOyrZbEyod2
++y3GW48l6i01t8324MX1jRy6l3fhhUBGdE/SFzlgQ4poyhwNIBCFSD9t0fc7GreaP
++zva3ixqGEWBBDM5tBCC3r0S8fNeABi6kpmHHwO2arKxgv+EqqRozX0IC7AVFR1KK
++hycGmRZQjUJyD7ayoFhpCdaGyP09lPGIhgi8VsB+7DinYogKVURCQYLDNxP3hcPy
++DFzQWkThq6UvQX1EJWzEU2cCh02YdNitleIN/Yy5JYqYC5wReek0ZPNf9pbPliRN
++klRmGRk91VhuLyfJrrewaWq4gnUEUkBmh17BabjVvVxIi0oWWI1R9K9fuioMzNJg
++WtPi46uQYtL6pUUlvAC3pbpRzdze9gioPpkppB116NztzoZTd1aO/eI74RsEByUn
++px6XqFcS4kAE1jCGA56sv9r3v+FBJgS88tYmtUqD11s81meApfpT5w6E6HMo+7oV
++0L2lqTDp5kJmWjnt7g==
++-----END CERTIFICATE-----
+diff --git a/component/ca/testdata/denylist/russian_trusted_root_ca.pem b/component/ca/testdata/denylist/russian_trusted_root_ca.pem
+new file mode 100644
+index 00000000..4c143a21
+--- /dev/null
++++ b/component/ca/testdata/denylist/russian_trusted_root_ca.pem
+@@ -0,0 +1,33 @@
++-----BEGIN CERTIFICATE-----
++MIIFwjCCA6qgAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwcDELMAkGA1UEBhMCUlUx
++PzA9BgNVBAoMNlRoZSBNaW5pc3RyeSBvZiBEaWdpdGFsIERldmVsb3BtZW50IGFu
++ZCBDb21tdW5pY2F0aW9uczEgMB4GA1UEAwwXUnVzc2lhbiBUcnVzdGVkIFJvb3Qg
++Q0EwHhcNMjIwMzAxMjEwNDE1WhcNMzIwMjI3MjEwNDE1WjBwMQswCQYDVQQGEwJS
++VTE/MD0GA1UECgw2VGhlIE1pbmlzdHJ5IG9mIERpZ2l0YWwgRGV2ZWxvcG1lbnQg
++YW5kIENvbW11bmljYXRpb25zMSAwHgYDVQQDDBdSdXNzaWFuIFRydXN0ZWQgUm9v
++dCBDQTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAMfFOZ8pUAL3+r2n
++qqE0Zp52selXsKGFYoG0GM5bwz1bSFtCt+AZQMhkWQheI3poZAToYJu69pHLKS6Q
++XBiwBC1cvzYmUYKMYZC7jE5YhEU2bSL0mX7NaMxMDmH2/NwuOVRj8OImVa5s1F4U
++zn4Kv3PFlDBjjSjXKVY9kmjUBsXQrIHeaqmUIsPIlNWUnimXS0I0abExqkbdrXbX
++YwCOXhOO2pDUx3ckmJlCMUGacUTnylyQW2VsJIyIGA8V0xzdaeUXg0VZ6ZmNUr5Y
++Ber/EAOLPb8NYpsAhJe2mXjMB/J9HNsoFMBFJ0lLOT/+dQvjbdRZoOT8eqJpWnVD
++U+QL/qEZnz57N88OWM3rabJkRNdU/Z7x5SFIM9FrqtN8xewsiBWBI0K6XFuOBOTD
++4V08o4TzJ8+Ccq5XlCUW2L48pZNCYuBDfBh7FxkB7qDgGDiaftEkZZfApRg2E+M9
++G8wkNKTPLDc4wH0FDTijhgxR3Y4PiS1HL2Zhw7bD3CbslmEGgfnnZojNkJtcLeBH
++BLa52/dSwNU4WWLubaYSiAmA9IUMX1/RpfpxOxd4Ykmhz97oFbUaDJFipIggx5sX
++ePAlkTdWnv+RWBxlJwMQ25oEHmRguNYf4Zr/Rxr9cS93Y+mdXIZaBEE0KS2iLRqa
++OiWBki9IMQU4phqPOBAaG7A+eP8PAgMBAAGjZjBkMB0GA1UdDgQWBBTh0YHlzlpf
++BKrS6badZrHF+qwshzAfBgNVHSMEGDAWgBTh0YHlzlpfBKrS6badZrHF+qwshzAS
++BgNVHRMBAf8ECDAGAQH/AgEEMA4GA1UdDwEB/wQEAwIBhjANBgkqhkiG9w0BAQsF
++AAOCAgEAALIY1wkilt/urfEVM5vKzr6utOeDWCUczmWX/RX4ljpRdgF+5fAIS4vH
++tmXkqpSCOVeWUrJV9QvZn6L227ZwuE15cWi8DCDal3Ue90WgAJJZMfTshN4OI8cq
++W9E4EG9wglbEtMnObHlms8F3CHmrw3k6KmUkWGoa+/ENmcVl68u/cMRl1JbW2bM+
++/3A+SAg2c6iPDlehczKx2oa95QW0SkPPWGuNA/CE8CpyANIhu9XFrj3RQ3EqeRcS
++AQQod1RNuHpfETLU/A2gMmvn/w/sx7TB3W5BPs6rprOA37tutPq9u6FTZOcG1Oqj
++C/B7yTqgI7rbyvox7DEXoX7rIiEqyNNUguTk/u3SZ4VXE2kmxdmSh3TQvybfbnXV
++4JbCZVaqiZraqc7oZMnRoWrXRG3ztbnbes/9qhRGI7PqXqeKJBztxRTEVj8ONs1d
++WN5szTwaPIvhkhO3CO5ErU2rVdUr89wKpNXbBODFKRtgxUT70YpmJ46VVaqdAhOZ
++D9EUUn4YaeLaS8AjSF/h7UkjOibNc4qVDiPP+rkehFWM66PVnP1Msh93tc+taIfC
++EYVMxjh8zNbFuoc7fzvvrFILLe7ifvEIUqSVIC/AzplM/Jxw7buXFeGP1qVCBEHq
++391d/9RAfaZ12zkwFsl+IKwE/OZxW8AHa9i1p4GO0YSNuczzEm4=
++-----END CERTIFICATE-----
+\ No newline at end of file
+diff --git a/component/ca/testdata/denylist/russian_trusted_sub_ca.pem b/component/ca/testdata/denylist/russian_trusted_sub_ca.pem
+new file mode 100644
+index 00000000..2e3f8285
+--- /dev/null
++++ b/component/ca/testdata/denylist/russian_trusted_sub_ca.pem
+@@ -0,0 +1,41 @@
++-----BEGIN CERTIFICATE-----
++MIIHQjCCBSqgAwIBAgICEAIwDQYJKoZIhvcNAQELBQAwcDELMAkGA1UEBhMCUlUx
++PzA9BgNVBAoMNlRoZSBNaW5pc3RyeSBvZiBEaWdpdGFsIERldmVsb3BtZW50IGFu
++ZCBDb21tdW5pY2F0aW9uczEgMB4GA1UEAwwXUnVzc2lhbiBUcnVzdGVkIFJvb3Qg
++Q0EwHhcNMjIwMzAyMTEyNTE5WhcNMjcwMzA2MTEyNTE5WjBvMQswCQYDVQQGEwJS
++VTE/MD0GA1UECgw2VGhlIE1pbmlzdHJ5IG9mIERpZ2l0YWwgRGV2ZWxvcG1lbnQg
++YW5kIENvbW11bmljYXRpb25zMR8wHQYDVQQDDBZSdXNzaWFuIFRydXN0ZWQgU3Vi
++IENBMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA9YPqBKOk19NFymrE
++wehzrhBEgT2atLezpduB24mQ7CiOa/HVpFCDRZzdxqlh8drku408/tTmWzlNH/br
++HuQhZ/miWKOf35lpKzjyBd6TPM23uAfJvEOQ2/dnKGGJbsUo1/udKSvxQwVHpVv3
++S80OlluKfhWPDEXQpgyFqIzPoxIQTLZ0deirZwMVHarZ5u8HqHetRuAtmO2ZDGQn
++vVOJYAjls+Hiueq7Lj7Oce7CQsTwVZeP+XQx28PAaEZ3y6sQEt6rL06ddpSdoTMp
++BnCqTbxW+eWMyjkIn6t9GBtUV45yB1EkHNnj2Ex4GwCiN9T84QQjKSr+8f0psGrZ
++vPbCbQAwNFJjisLixnjlGPLKa5vOmNwIh/LAyUW5DjpkCx004LPDuqPpFsKXNKpa
++L2Dm6uc0x4Jo5m+gUTVORB6hOSzWnWDj2GWfomLzzyjG81DRGFBpco/O93zecsIN
++3SL2Ysjpq1zdoS01CMYxie//9zWvYwzI25/OZigtnpCIrcd2j1Y6dMUFQAzAtHE+
++qsXflSL8HIS+IJEFIQobLlYhHkoE3avgNx5jlu+OLYe0dF0Ykx1PGNjbwqvTX37R
++Cn32NMjlotW2QcGEZhDKj+3urZizp5xdTPZitA+aEjZM/Ni71VOdiOP0igbw6asZ
++2fxdozZ1TnSSYNYvNATwthNmZysCAwEAAaOCAeUwggHhMBIGA1UdEwEB/wQIMAYB
++Af8CAQAwDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBTR4XENCy2BTm6KSo9MI7NM
++XqtpCzAfBgNVHSMEGDAWgBTh0YHlzlpfBKrS6badZrHF+qwshzCBxwYIKwYBBQUH
++AQEEgbowgbcwOwYIKwYBBQUHMAKGL2h0dHA6Ly9yb3N0ZWxlY29tLnJ1L2NkcC9y
++b290Y2Ffc3NsX3JzYTIwMjIuY3J0MDsGCCsGAQUFBzAChi9odHRwOi8vY29tcGFu
++eS5ydC5ydS9jZHAvcm9vdGNhX3NzbF9yc2EyMDIyLmNydDA7BggrBgEFBQcwAoYv
++aHR0cDovL3JlZXN0ci1wa2kucnUvY2RwL3Jvb3RjYV9zc2xfcnNhMjAyMi5jcnQw
++gbAGA1UdHwSBqDCBpTA1oDOgMYYvaHR0cDovL3Jvc3RlbGVjb20ucnUvY2RwL3Jv
++b3RjYV9zc2xfcnNhMjAyMi5jcmwwNaAzoDGGL2h0dHA6Ly9jb21wYW55LnJ0LnJ1
++L2NkcC9yb290Y2Ffc3NsX3JzYTIwMjIuY3JsMDWgM6Axhi9odHRwOi8vcmVlc3Ry
++LXBraS5ydS9jZHAvcm9vdGNhX3NzbF9yc2EyMDIyLmNybDANBgkqhkiG9w0BAQsF
++AAOCAgEARBVzZls79AdiSCpar15dA5Hr/rrT4WbrOfzlpI+xrLeRPrUG6eUWIW4v
++Sui1yx3iqGLCjPcKb+HOTwoRMbI6ytP/ndp3TlYua2advYBEhSvjs+4vDZNwXr/D
++anbwIWdurZmViQRBDFebpkvnIvru/RpWud/5r624Wp8voZMRtj/cm6aI9LtvBfT9
++cfzhOaexI/99c14dyiuk1+6QhdwKaCRTc1mdfNQmnfWNRbfWhWBlK3h4GGE9JK33
++Gk8ZS8DMrkdAh0xby4xAQ/mSWAfWrBmfzlOqGyoB1U47WTOeqNbWkkoAP2ys94+s
++Jg4NTkiDVtXRF6nr6fYi0bSOvOFg0IQrMXO2Y8gyg9ARdPJwKtvWX8VPADCYMiWH
++h4n8bZokIrImVKLDQKHY4jCsND2HHdJfnrdL2YJw1qFskNO4cSNmZydw0Wkgjv9k
++F+KxqrDKlB8MZu2Hclph6v/CZ0fQ9YuE8/lsHZ0Qc2HyiSMnvjgK5fDc3TD4fa8F
++E8gMNurM+kV8PT8LNIM+4Zs+LKEV8nqRWBaxkIVJGekkVKO8xDBOG/aN62AZKHOe
++GcyIdu7yNMMRihGVZCYr8rYiJoKiOzDqOkPkLOPdhtVlgnhowzHDxMHND/E2WA5p
++ZHuNM/m0TXt2wTTPL7JH2YC0gPz/BvvSzjksgzU5rLbRyUKQkgU=
++-----END CERTIFICATE-----
+\ No newline at end of file
+diff --git a/component/ca/testdata/denylist/russian_trusted_sub_ca_2024.pem b/component/ca/testdata/denylist/russian_trusted_sub_ca_2024.pem
+new file mode 100644
+index 00000000..1fbc4a47
+--- /dev/null
++++ b/component/ca/testdata/denylist/russian_trusted_sub_ca_2024.pem
+@@ -0,0 +1,39 @@
++-----BEGIN CERTIFICATE-----
++MIIG6DCCBNCgAwIBAgICEAUwDQYJKoZIhvcNAQELBQAwcDELMAkGA1UEBhMCUlUx
++PzA9BgNVBAoMNlRoZSBNaW5pc3RyeSBvZiBEaWdpdGFsIERldmVsb3BtZW50IGFu
++ZCBDb21tdW5pY2F0aW9uczEgMB4GA1UEAwwXUnVzc2lhbiBUcnVzdGVkIFJvb3Qg
++Q0EwHhcNMjQwNzE1MTI1MDQxWhcNMjkwNzE5MTI1MDQxWjBvMQswCQYDVQQGEwJS
++VTE/MD0GA1UECgw2VGhlIE1pbmlzdHJ5IG9mIERpZ2l0YWwgRGV2ZWxvcG1lbnQg
++YW5kIENvbW11bmljYXRpb25zMR8wHQYDVQQDDBZSdXNzaWFuIFRydXN0ZWQgU3Vi
++IENBMIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA1j0rkZECOt1S8o7I
++JY+4YKAxuEa5xaHKHXT2EpkuC/0krqMOjUy2oPIRNgR5g8X0Jl6jamxeGLc4Q1tf
++ju6or9oSRYThIUhRsFDQNBiBBEXoBgWxTfiKB2eyT97+pz5TBtBiRCPaLGRHYLRb
++9Jz2HkJlxbtNPjtDrF5DPHym+mZ1M1z3hIQYAqJwLpsEBnsw/VxWMlxqHoeewd0h
++uJMd71KQ5vOKlz7KrIZ6EobNNa6wItuvsfj3kYCK7O78uLHGXXFxdr8Hae9lMUmC
++8F7AFwa+bO1LRlTlqW7rE3rLf+jj70N01N8T3o22v14YBaFBWQWncAVYD2JuL3tH
++252+kdNOERf1fLbLRigJAbd+hOhWYlNf963TFDgnNPliHNIW72SygVBnI2V3JwO1
++dp1hVKpK/zt8ziGdHW4gmOLTsH50YKdR4jNqUgQv4wASlKn9OpN6zHYc5G8h86fY
++BM+zxE5ikGI+I/vIqBuI0eaDU92AWN/YjFLpu8tMu9kLRSCf1vug6FIfDPWVo7iP
++ac/SI2v8jnnpaW7ph/Pz3WkzaG7ZZJsfFs+8dploWc6LOoDtbFBhMdGMxu024msC
++0PSjZb5ODXPIaO2NsA7fMiAtZcoK6anTUJh4zOP/stA9qsJGNxdrEmiPXSmBZY/N
++Y0wkZgZ6JTDhw7038bPvctkblJkCAwEAAaOCAYswggGHMB0GA1UdDgQWBBR3Pdk5
++r0K93FvKduru/c4+YSkwXzAfBgNVHSMEGDAWgBTh0YHlzlpfBKrS6badZrHF+qws
++hzAOBgNVHQ8BAf8EBAMCAYYwEgYDVR0TAQH/BAgwBgEB/wIBADCBmAYIKwYBBQUH
++AQEEgYswgYgwQAYIKwYBBQUHMAKGNGh0dHA6Ly9udWMtY2RwLnZvc2tob2QucnUv
++Y2RwL3Jvb3RjYV9zc2xfcnNhMjAyMi5jcnQwRAYIKwYBBQUHMAKGOGh0dHA6Ly9u
++dWMtY2RwLmRpZ2l0YWwuZ292LnJ1L2NkcC9yb290Y2Ffc3NsX3JzYTIwMjIuY3J0
++MIGFBgNVHR8EfjB8MDqgOKA2hjRodHRwOi8vbnVjLWNkcC52b3NraG9kLnJ1L2Nk
++cC9yb290Y2Ffc3NsX3JzYTIwMjIuY3JsMD6gPKA6hjhodHRwOi8vbnVjLWNkcC5k
++aWdpdGFsLmdvdi5ydS9jZHAvcm9vdGNhX3NzbF9yc2EyMDIyLmNybDANBgkqhkiG
++9w0BAQsFAAOCAgEAmsINXtQ7wwUWvIeOr80MdJS/5G4xhyZOVEmeUorThquT672y
++cCg3XCxc4fwbiZqSSbBqntQ7RtiTAKMYMvBageKoVHbzz+R4jX01tKcTx8cDePrz
++dJ73bLNUorE7RU9QsW4KyiUeRmjMDV23AUlEvuQFTwgkHXvbac1BBdPn9CrssQuF
++5EGohZKcQPFiAAc4SHbRNhlr7uAwgpc/erzI9EAcvA6BVAXcVKoeGpV01uexUgZ6
++St5RP9UmDWNA7T4yVXWJ233N0Q8bl+6AswINQ3PosPu6yQQHQjr65YS06epK+AeI
++6j+oGR4xI7EhTQhQvaobnGmX/8QQ7XDRYCP2HXYxiffnn/CfZ/BVyKLYeY1ZipjE
++nzqdQIC2+Q3WtY8jsVRQMP38WFRmtsIt5snehnPTs5bKGVIcYzj3o3Ex/K7agEz0
++zAJ0JR5ivXZOvNkT0g9x1v+S1IkU3e/nX1a+tpRquMtnHX0L2lXArNHUbaOO9EJt
++d57WaIpofV5cVhhwShOgAuBc9UMJF3/n4t4RKiPxtsK8P67gcmphMhslj7AMYrYM
++ej2NvQZY4m3ub3CPC/PrTjDONvb+8g5xrKtxBjYqC74HSB4dg9G3WimSDUuP2Su6
++G2y2TUeyJuCvCLz289VoO0vg7cNdMobE3KCqAiiNhN2VBFxHAUKmUoRcRdw=
++-----END CERTIFICATE-----
+diff --git a/config/ca_policy_test.go b/config/ca_policy_test.go
+new file mode 100644
+index 00000000..cad08410
+--- /dev/null
++++ b/config/ca_policy_test.go
+@@ -0,0 +1,41 @@
++package config
++
++// ClashFest core patch 0047: tls.ca-roots / tls.ca-denylist are opt-in.
++
++import (
++	"testing"
++
++	"github.com/metacubex/mihomo/component/ca"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func TestParseTLSRootPolicy(t *testing.T) {
++	for _, doc := range []string{"", "tls: {}\n", "tls:\n  custom-certifactes: []\n"} {
++		raw, err := UnmarshalRawConfig([]byte(doc))
++		require.NoError(t, err)
++		tlsCfg, err := parseTLS(raw)
++		require.NoError(t, err)
++		// without the keys: mihomo's pool, no denylist
++		assert.True(t, tlsCfg.RootPolicy.IsDefault(), "%q", doc)
++	}
++
++	raw, err := UnmarshalRawConfig([]byte("tls:\n  ca-roots: bundle\n  ca-denylist: true\n"))
++	require.NoError(t, err)
++	tlsCfg, err := parseTLS(raw)
++	require.NoError(t, err)
++	assert.Equal(t, ca.RootPolicy{Source: ca.RootsBundle, Denylist: true}, tlsCfg.RootPolicy)
++
++
++	raw, err = UnmarshalRawConfig([]byte("tls:\n  ca-roots: both\n  ca-denylist: false\n"))
++	require.NoError(t, err)
++	tlsCfg, err = parseTLS(raw)
++	require.NoError(t, err)
++	assert.Equal(t, ca.RootPolicy{Source: ca.RootsBoth}, tlsCfg.RootPolicy)
++
++	raw, err = UnmarshalRawConfig([]byte("tls:\n  ca-roots: builtin\n"))
++	require.NoError(t, err)
++	_, err = parseTLS(raw)
++	assert.Error(t, err)
++}
+diff --git a/config/ca_roots_test.go b/config/ca_roots_test.go
+new file mode 100644
+index 00000000..a482f724
+--- /dev/null
++++ b/config/ca_roots_test.go
+@@ -0,0 +1,151 @@
++package config_test
++
++// ClashFest core patch 0047: the pool of a config with a root policy is in place before its proxies
++// are built; a config without one leaves mihomo's flow alone.
++
++import (
++	"bufio"
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/json"
++	"encoding/pem"
++	"math/big"
++	"net"
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/component/ca"
++	"github.com/metacubex/mihomo/config"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/hub/executor"
++
++	"github.com/metacubex/tls"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++const rootsServerName = "roots.example.test"
++
++// newRootsPKI returns a root no pool has, as PEM, and a server certificate signed by it.
++func newRootsPKI(t *testing.T) (string, tls.Certificate) {
++	t.Helper()
++	now := time.Now()
++	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	tmpl := &x509.Certificate{
++		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Roots Test Root"},
++		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
++		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
++	}
++	rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rootKey.PublicKey, rootKey)
++	require.NoError(t, err)
++	root, err := x509.ParseCertificate(rootDER)
++	require.NoError(t, err)
++	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
++		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: rootsServerName},
++		DNSNames:  []string{rootsServerName},
++		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
++		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++	}, root, &leafKey.PublicKey, rootKey)
++	require.NoError(t, err)
++	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})),
++		tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
++}
++
++// serveHTTPSProxy answers CONNECT requests over TLS with leaf.
++func serveHTTPSProxy(t *testing.T, leaf tls.Certificate) int {
++	t.Helper()
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = ln.Close() })
++	go func() {
++		for {
++			conn, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				defer conn.Close()
++				tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{leaf}})
++				if _, err := http.ReadRequest(bufio.NewReader(tlsConn)); err != nil {
++					return
++				}
++				_, _ = tlsConn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
++				_, _ = tlsConn.Read(make([]byte, 1))
++			}()
++		}
++	}()
++	return ln.Addr().(*net.TCPAddr).Port
++}
++
++func tlsProxyConfig(t *testing.T, tlsCfg map[string]any, port int, rule string) []byte {
++	t.Helper()
++	doc := map[string]any{
++		"proxies": []map[string]any{{
++			"name": "https", "type": "http", "server": "127.0.0.1", "port": port, "tls": true, "sni": rootsServerName,
++		}},
++		"rules": []string{rule},
++	}
++	if tlsCfg != nil {
++		doc["tls"] = tlsCfg
++	}
++	buf, err := json.Marshal(doc)
++	require.NoError(t, err)
++	return buf
++}
++
++func TestParseInstallsRootsBeforeProxies(t *testing.T) {
++	prev := ca.SwapRoots(nil)
++	t.Cleanup(func() { ca.SwapRoots(prev) })
++	rootPEM, leaf := newRootsPKI(t)
++	port := serveHTTPSProxy(t, leaf)
++
++	dial := func(cfg *config.Config) error {
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++		defer cancel()
++		conn, err := cfg.Proxies["https"].DialContext(ctx, &C.Metadata{NetWork: C.TCP, Host: "example.com", DstPort: 80})
++		if err == nil {
++			_ = conn.Close()
++		}
++		return err
++	}
++
++	// no policy: nothing is installed while parsing, ApplyConfig keeps mihomo's flow
++	installed := ca.GetCertPool()
++	cfg, err := executor.ParseWithBytes(tlsProxyConfig(t, map[string]any{"custom-certifactes": []string{rootPEM}}, port, "MATCH,https"))
++	require.NoError(t, err)
++	assert.Nil(t, cfg.TLS.Roots)
++	assert.Same(t, installed, ca.GetCertPool())
++
++	tlsCfg := map[string]any{"ca-roots": "system", "custom-certifactes": []string{rootPEM}}
++	cfg, err = executor.ParseWithBytes(tlsProxyConfig(t, tlsCfg, port, "MATCH,https"))
++	require.NoError(t, err)
++	require.NotNil(t, cfg.TLS.Roots)
++	assert.NoError(t, dial(cfg))
++
++	// a config that fails to parse puts the roots back
++	installed = ca.GetCertPool()
++	_, err = executor.ParseWithBytes(tlsProxyConfig(t, map[string]any{"ca-roots": "system"}, port, "MATCH,missing"))
++	require.Error(t, err)
++	assert.Same(t, installed, ca.GetCertPool())
++
++	// the next config without the custom root: its proxies do not trust it, before any ApplyConfig
++	cfg, err = executor.ParseWithBytes(tlsProxyConfig(t, map[string]any{"ca-roots": "system"}, port, "MATCH,https"))
++	require.NoError(t, err)
++	var unknown x509.UnknownAuthorityError
++	assert.ErrorAs(t, dial(cfg), &unknown)
++
++	// back to a config without a policy: the default pool is installed while parsing, so its proxies
++	// do not keep the previous config's pool
++	cfg, err = executor.ParseWithBytes(tlsProxyConfig(t, nil, port, "MATCH,https"))
++	require.NoError(t, err)
++	require.NotNil(t, cfg.TLS.Roots)
++	assert.True(t, ca.CurrentRootPolicy().IsDefault())
++}
+diff --git a/config/config.go b/config/config.go
+index 88f2545b..e0a791ee 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/metacubex/mihomo/common/yaml"
+ 	"github.com/metacubex/mihomo/component/age"
+ 	"github.com/metacubex/mihomo/component/auth"
++	"github.com/metacubex/mihomo/component/ca"
+ 	"github.com/metacubex/mihomo/component/cidr"
+ 	"github.com/metacubex/mihomo/component/fakeip"
+ 	"github.com/metacubex/mihomo/component/geodata"
+@@ -205,6 +206,10 @@ type TLS struct {
+ 	ClientAuthCert  string
+ 	EchKey          string
+ 	CustomTrustCert []string
++	// ClashFest core patch 0047: tls.ca-roots / tls.ca-denylist, and the pool of RootPolicy and
++	// CustomTrustCert installed while the config is parsed (nil: mihomo's own flow in ApplyConfig).
++	RootPolicy ca.RootPolicy
++	Roots      *ca.Roots
+ }
+ 
+ // Config is mihomo config manager
+@@ -429,6 +434,9 @@ type RawTLS struct {
+ 	ClientAuthCert  string   `yaml:"client-auth-cert" json:"client-auth-cert"`
+ 	EchKey          string   `yaml:"ech-key" json:"ech-key"`
+ 	CustomTrustCert []string `yaml:"custom-certifactes" json:"custom-certifactes"`
++	// ClashFest core patch 0047 (Citrus): absent, both keep mihomo's behaviour
++	CARoots    string `yaml:"ca-roots" json:"ca-roots"`
++	CADenylist bool   `yaml:"ca-denylist" json:"ca-denylist"`
+ }
+ 
+ type RawConfig struct {
+@@ -709,6 +717,25 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	}
+ 	config.TLS = tlsCfg
+ 
++	// ClashFest core patch 0047: most proxies keep the root pool they are built with, so with a root
++	// policy (or when the running config had one) the pool of this config is installed before they are
++	// parsed. ApplyConfig installs it again, a config that fails to parse puts the previous one back.
++	// Without either, mihomo's flow is unchanged (ApplyConfig rebuilds the pool).
++	parsed := false
++	if !tlsCfg.RootPolicy.IsDefault() || !ca.CurrentRootPolicy().IsDefault() {
++		roots, errs := ca.NewRoots(tlsCfg.RootPolicy, tlsCfg.CustomTrustCert)
++		for _, err := range errs {
++			log.Warnln("%s", err)
++		}
++		tlsCfg.Roots = roots
++		prevRoots := ca.SwapRoots(roots)
++		defer func() {
++			if !parsed {
++				ca.SwapRoots(prevRoots)
++			}
++		}()
++	}
++
+ 	proxies, providers, err := parseProxies(rawCfg)
+ 	if err != nil {
+ 		return nil, err
+@@ -786,6 +813,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	elapsedTime := time.Since(startTime) / time.Millisecond                     // duration in ms
+ 	log.Infoln("Initial configuration complete, total time: %dms", elapsedTime) //Segment finished in xxm
+ 
++	parsed = true
+ 	return config, nil
+ }
+ 
+@@ -932,7 +960,16 @@ func parseProfile(cfg *RawConfig) (*Profile, error) {
+ }
+ 
+ func parseTLS(cfg *RawConfig) (*TLS, error) {
++	source, err := ca.ParseRootSource(cfg.TLS.CARoots)
++	if err != nil {
++		return nil, fmt.Errorf("tls: %w", err)
++	}
++	if (source == ca.RootsBundle || source == ca.RootsBoth) && !ca.BundleAvailable() {
++		// not a build for Android, where the roots of the system image stand in
++		log.Errorln("tls: ca-roots: %s: this build has no root certificates of its own", source)
++	}
+ 	return &TLS{
++		RootPolicy:      ca.RootPolicy{Source: source, Denylist: cfg.TLS.CADenylist},
+ 		Certificate:     cfg.TLS.Certificate,
+ 		PrivateKey:      cfg.TLS.PrivateKey,
+ 		ClientAuthType:  cfg.TLS.ClientAuthType,
+diff --git a/dns/doh.go b/dns/doh.go
+index 726207d3..0adc4da5 100644
+--- a/dns/doh.go
++++ b/dns/doh.go
+@@ -600,8 +600,14 @@ func (doh *dnsOverHTTPS) probeH3(
+ 	// Do not expose probe connections to the callbacks that are passed to
+ 	// the bootstrap options to avoid side-effects.
+ 	// TODO(ameshkov): consider exposing, somehow mark that this is a probe.
+-	probeTLSCfg.VerifyPeerCertificate = nil
+-	probeTLSCfg.VerifyConnection = nil
++	//
++	// ClashFest core patch 0047: with tls.ca-denylist the VerifyConnection of
++	// ca.GetTLSConfig (name-cert-verify, the denylist) is kept, so a probe
++	// through an interceptor fails like the real connection does.
++	if !ca.DenylistEnabled() {
++		probeTLSCfg.VerifyPeerCertificate = nil
++		probeTLSCfg.VerifyConnection = nil
++	}
+ 
+ 	// Run probeQUIC and probeTLS in parallel and see which one is faster.
+ 	chQuic := make(chan error, 1)
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 223adfbe..16a7db34 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -88,10 +88,15 @@ func ApplyConfig(cfg *config.Config, force bool) {
+ 
+ 	tunnel.OnSuspend()
+ 
+-	ca.ResetCertificate()
+-	for _, c := range cfg.TLS.CustomTrustCert {
+-		if err := ca.AddCertificate(c); err != nil {
+-			log.Warnln("%s\nadd error: %s", c, err.Error())
++	if cfg.TLS.Roots != nil {
++		// ClashFest core patch 0047: the pool the proxies of cfg were built with, see config.ParseRawConfig
++		ca.SwapRoots(cfg.TLS.Roots)
++	} else {
++		ca.ResetCertificate()
++		for _, c := range cfg.TLS.CustomTrustCert {
++			if err := ca.AddCertificate(c); err != nil {
++				log.Warnln("%s\nadd error: %s", c, err.Error())
++			}
+ 		}
+ 	}
+ 
+diff --git a/transport/jls/jls.go b/transport/jls/jls.go
+index 1ca20fa5..a81526b0 100644
+--- a/transport/jls/jls.go
++++ b/transport/jls/jls.go
+@@ -99,7 +99,7 @@ func NewClient(ctx context.Context, conn net.Conn, config *ClientConfig) (net.Co
+ 	if alpn == nil {
+ 		alpn = DefaultALPN
+ 	}
+-	tlsConn := tls.Client(conn, &tls.Config{
++	tlsConfig := &tls.Config{
+ 		ServerName: config.ServerName,
+ 		NextProtos: append([]string(nil), alpn...),
+ 		RootCAs:    ca.GetCertPool(),
+@@ -108,7 +108,13 @@ func NewClient(ctx context.Context, conn net.Conn, config *ClientConfig) (net.Co
+ 			Enable: true,
+ 			User:   config.User,
+ 		},
+-	})
++	}
++	if ca.DenylistEnabled() { // ClashFest core patch 0047: tls.ca-denylist
++		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
++			return ca.CheckChains(state.VerifiedChains)
++		}
++	}
++	tlsConn := tls.Client(conn, tlsConfig)
+ 	if err := tlsConn.HandshakeContext(ctx); err != nil {
+ 		return nil, err
+ 	}
+diff --git a/transport/jls/utls.go b/transport/jls/utls.go
+index 714bbdd7..da28061c 100644
+--- a/transport/jls/utls.go
++++ b/transport/jls/utls.go
+@@ -52,7 +52,7 @@ func newUTLSClient(ctx context.Context, conn net.Conn, config *ClientConfig) (ne
+ 	// Resumption would require recalculating PSK binders after replacing the
+ 	// ClientHello random. uTLS does not expose a hook for that operation, so this
+ 	// client deliberately disables session tickets and 0-RTT.
+-	uConn := tlsC.UClient(conn, &utls.Config{ // knows chrome155, ClashFest core patch 0026
++	uConn := tlsC.UClient(conn, &utls.Config{ // knows chrome155, ClashFest core patch 0047
+ 		ServerName: config.ServerName,
+ 		NextProtos: append([]string(nil), alpn...),
+ 		// JLS authenticates the server in VerifyConnection. TLS still verifies
+@@ -201,8 +201,11 @@ func verifyUTLSCertificate(state utls.ConnectionState, serverName string) error
+ 	for _, certificate := range certificates[1:] {
+ 		opts.Intermediates.AddCert(certificate)
+ 	}
+-	_, err := certificates[0].Verify(opts)
+-	return err
++	chains, err := certificates[0].Verify(opts)
++	if err != nil {
++		return err
++	}
++	return ca.CheckChains(chains) // ClashFest core patch 0047: nil unless tls.ca-denylist is on
+ }
+ 
+ // overrideUTLSALPN keeps ALPS only when h2 remains advertised.
+diff --git a/transport/restls/restls.go b/transport/restls/restls.go
+index cf76c699..e68953bf 100644
+--- a/transport/restls/restls.go
++++ b/transport/restls/restls.go
+@@ -31,6 +31,11 @@ func NewRestlsConfig(serverName, password, versionHint, restlsScript, clientID s
+ 	}
+ 	config.RootCAs = ca.GetCertPool()
+ 	config.Time = ntp.Now
++	if ca.DenylistEnabled() { // ClashFest core patch 0047: tls.ca-denylist; SetFingerprint and SetNameCertVerify replace it
++		config.VerifyConnection = func(state tls.ConnectionState) error {
++			return ca.CheckChains(state.VerifiedChains)
++		}
++	}
+ 	return config, nil
+ }
+ 
+diff --git a/transport/sudoku/obfs/httpmask/tunnel_ws.go b/transport/sudoku/obfs/httpmask/tunnel_ws.go
+index 2e758de4..8ceb8932 100644
+--- a/transport/sudoku/obfs/httpmask/tunnel_ws.go
++++ b/transport/sudoku/obfs/httpmask/tunnel_ws.go
+@@ -13,6 +13,8 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/component/ca"
++
+ 	"github.com/gobwas/ws"
+ 	"github.com/metacubex/tls"
+ )
+@@ -166,6 +168,15 @@ func dialWS(ctx context.Context, serverAddress string, opts TunnelDialOptions) (
+ 			ServerName: serverName,
+ 			MinVersion: tls.VersionTLS12,
+ 		}
++		// ClashFest core patch 0047: with tls.ca-roots or tls.ca-denylist the wss client verifies
++		// against the core's pool and denylist; without them it keeps the platform roots.
++		if !ca.CurrentRootPolicy().IsDefault() {
++			policyConfig, err := ca.GetTLSConfig(ca.Option{TLSConfig: tlsConfig})
++			if err != nil {
++				return nil, err
++			}
++			tlsConfig = policyConfig
++		}
+ 		d.TLSClient = func(conn net.Conn, hostname string) net.Conn {
+ 			return tls.Client(conn, tlsConfig)
+ 		}

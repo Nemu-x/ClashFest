@@ -1,0 +1,743 @@
+ClashFest core patch 0054: geodata downloads through a fetcher of the app.
+
+SetFetcher lets the app download the geodata files (mirrors, progress,
+cancellation) in place of the plain HTTP request. A database is checked before
+it replaces the one on disk, and the replacement is a rename, so a failed or
+broken download never costs the working file.
+
+diff --git a/component/geodata/fetch.go b/component/geodata/fetch.go
+new file mode 100644
+index 00000000..389dd97a
+--- /dev/null
++++ b/component/geodata/fetch.go
+@@ -0,0 +1,161 @@
++package geodata
++
++// ClashFest core patch 0054: how a geodata database gets onto the disk.
++//
++// mihomo wrote the response straight into the database file, whatever the
++// status, after deleting the file it replaces: a download that broke off or
++// came back as an error page left no database, or half of one, for the next
++// start. Here a candidate is read whole, checked (geox-sha256, then that it is
++// a database of its kind) and only then moved over the file, so a failure of
++// any sort leaves the previous one.
++//
++// SetFetcher lets the embedding app say where the bytes come from. ClashFest
++// ships no databases in the APK, so on Android this is what fetches the ones a
++// config needs, from its trusted mirrors, with progress and cancellation.
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"sync/atomic"
++	"time"
++
++	mihomoHttp "github.com/metacubex/mihomo/component/http"
++
++	"github.com/metacubex/http"
++	"github.com/oschwald/maxminddb-golang"
++)
++
++// maxDatabaseSize bounds what is read into memory; the largest database of
++// MetaCubeX/meta-rules-dat has 18 MiB.
++const maxDatabaseSize = 128 << 20
++
++// Fetcher obtains the database asset, configured to come from url. It hands
++// every complete candidate to accept and returns nil once one was accepted; an
++// error of accept means "try another source or give up".
++type Fetcher func(asset AssetType, url string, accept func(data []byte) error) error
++
++var customFetcher atomic.Pointer[Fetcher]
++
++// SetFetcher replaces the plain download; nil restores it.
++func SetFetcher(fetcher Fetcher) {
++	if fetcher == nil {
++		customFetcher.Store(nil)
++		return
++	}
++	customFetcher.Store(&fetcher)
++}
++
++// Fetch obtains the database asset. accept is given data that already passed
++// Check, and has to store it.
++func Fetch(asset AssetType, url string, accept func(data []byte) error) error {
++	checked := func(data []byte) error {
++		if err := Check(asset, data); err != nil {
++			return err
++		}
++		return accept(data)
++	}
++	if fetcher := customFetcher.Load(); fetcher != nil {
++		return (*fetcher)(asset, url, checked)
++	}
++	return fetchURL(url, checked)
++}
++
++func fetchURL(url string, accept func(data []byte) error) error {
++	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
++	defer cancel()
++	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil)
++	if err != nil {
++		return err
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode < 200 || resp.StatusCode > 299 {
++		return errors.New(resp.Status)
++	}
++	data, err := ReadDatabase(resp.Body)
++	if err != nil {
++		return err
++	}
++	return accept(data)
++}
++
++// ReadDatabase reads a response body, refusing one no database is as large as.
++func ReadDatabase(body io.Reader) ([]byte, error) {
++	data, err := io.ReadAll(io.LimitReader(body, maxDatabaseSize+1))
++	if err != nil {
++		return nil, err
++	}
++	if len(data) > maxDatabaseSize {
++		return nil, fmt.Errorf("larger than %d bytes", maxDatabaseSize)
++	}
++	return data, nil
++}
++
++// Check says whether data can be used as asset: the geox-sha256 pin first, if
++// there is one, then the format, by what the engine itself asks of a file
++// (Verify, mmdb.Verify).
++func Check(asset AssetType, data []byte) error {
++	if len(data) == 0 {
++		return errors.New("no data")
++	}
++	if err := VerifyRemoteAsset(asset, data); err != nil {
++		return err
++	}
++	var err error
++	switch asset {
++	case AssetGeoIP, AssetGeoSite:
++		var loader LoaderImplementation
++		if loader, err = GetGeoDataLoader("standard"); err != nil {
++			return err
++		}
++		if asset == AssetGeoIP {
++			_, err = loader.LoadIPByBytes(data, "CN")
++		} else {
++			_, err = loader.LoadSiteByBytes(data, "CN")
++		}
++	default:
++		var db *maxminddb.Reader
++		if db, err = maxminddb.FromBytes(data); err == nil {
++			_ = db.Close()
++		}
++	}
++	if err != nil {
++		return fmt.Errorf("not a %s database: %w", asset, err)
++	}
++	return nil
++}
++
++// WriteDatabase replaces the file at path in one step.
++func WriteDatabase(path string, data []byte) (err error) {
++	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
++	if err != nil {
++		return err
++	}
++	defer func() {
++		if err != nil {
++			_ = os.Remove(f.Name())
++		}
++	}()
++	_, err = f.Write(data)
++	if err == nil {
++		err = f.Sync()
++	}
++	if closeErr := f.Close(); err == nil {
++		err = closeErr
++	}
++	if err != nil {
++		return err
++	}
++	if err = os.Chmod(f.Name(), 0o644); err != nil {
++		return err
++	}
++	return os.Rename(f.Name(), path)
++}
++
++// downloadToPath puts the database asset at path.
++func downloadToPath(asset AssetType, url string, path string) error {
++	return Fetch(asset, url, func(data []byte) error { return WriteDatabase(path, data) })
++}
+diff --git a/component/geodata/fetch_test.go b/component/geodata/fetch_test.go
+new file mode 100644
+index 00000000..fd14ba34
+--- /dev/null
++++ b/component/geodata/fetch_test.go
+@@ -0,0 +1,151 @@
++package geodata_test
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/geodata"
++	"github.com/metacubex/mihomo/component/geodata/router"
++	_ "github.com/metacubex/mihomo/component/geodata/standard"
++	"github.com/metacubex/mihomo/component/updater"
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/stretchr/testify/require"
++	"google.golang.org/protobuf/proto"
++)
++
++// geoSite is a geosite.dat with domain in the list CN.
++func geoSite(t *testing.T, domain string) []byte {
++	t.Helper()
++	data, err := proto.Marshal(&router.GeoSiteList{Entry: []*router.GeoSite{{
++		CountryCode: "CN", Domain: []*router.Domain{{Type: router.Domain_Domain, Value: domain}},
++	}}})
++	require.NoError(t, err)
++	return data
++}
++
++type geoServer struct {
++	*httptest.Server
++	status int
++	body   []byte
++	cut    bool // announce more than is sent
++}
++
++func newGeoServer(t *testing.T) *geoServer {
++	s := &geoServer{status: 200}
++	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		if s.cut {
++			w.Header().Set("Content-Length", fmt.Sprint(len(s.body)+100))
++		}
++		w.WriteHeader(s.status)
++		_, _ = w.Write(s.body)
++	}))
++	t.Cleanup(s.Close)
++	return s
++}
++
++func home(t *testing.T, server *geoServer) string {
++	t.Helper()
++	dir, oldHome, oldURL := t.TempDir(), C.Path.HomeDir(), geodata.GeoSiteUrl()
++	C.SetHomeDir(dir)
++	geodata.SetGeoSiteUrl(server.URL + "/geosite.dat")
++	t.Cleanup(func() {
++		C.SetHomeDir(oldHome)
++		geodata.SetGeoSiteUrl(oldURL)
++		geodata.SetVerificationPolicy(geodata.VerificationPolicy{})
++		geodata.SetFetcher(nil)
++	})
++	return dir
++}
++
++func onlyFile(t *testing.T, dir string, want []byte) {
++	t.Helper()
++	entries, err := os.ReadDir(dir)
++	require.NoError(t, err)
++	require.Len(t, entries, 1, "nothing temporary is left")
++	got, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
++	require.NoError(t, err)
++	require.True(t, bytes.Equal(want, got))
++}
++
++// Whatever goes wrong with a download, the database that works stays.
++func TestUpdateKeepsWorkingDatabase(t *testing.T) {
++	server := newGeoServer(t)
++	dir := home(t, server)
++	old := geoSite(t, "old.example")
++	require.NoError(t, os.WriteFile(filepath.Join(dir, "geosite.dat"), old, 0o644))
++	good := geoSite(t, "new.example")
++
++	for name, breakIt := range map[string]func(){
++		"error status": func() { server.status, server.body = 404, good },
++		"error page":   func() { server.body = []byte("<html>blocked</html>") },
++		"empty":        func() { server.body = nil },
++		"cut off":      func() { server.body, server.cut = good, true },
++		"other pin": func() {
++			server.body = good
++			geodata.SetVerificationPolicy(geodata.VerificationPolicy{GeoSite: fmt.Sprintf("%064x", 1)})
++		},
++	} {
++		server.status, server.body, server.cut = 200, nil, false
++		geodata.SetVerificationPolicy(geodata.VerificationPolicy{})
++		breakIt()
++		require.Error(t, updater.UpdateGeoSite(), name)
++		onlyFile(t, dir, old)
++	}
++
++	server.status, server.body, server.cut = 200, good, false
++	geodata.SetVerificationPolicy(geodata.VerificationPolicy{GeoSite: fmt.Sprintf("%x", sha256.Sum256(good))})
++	require.NoError(t, updater.UpdateGeoSite())
++	onlyFile(t, dir, good)
++}
++
++// The first use of a rule downloads the database; without one it fails, and the
++// next try starts over.
++func TestInitDownloadsWhatIsMissing(t *testing.T) {
++	server := newGeoServer(t)
++	dir := home(t, server)
++	server.status = 503
++	require.ErrorContains(t, geodata.InitGeoSite(), "can't download GeoSite.dat")
++	entries, err := os.ReadDir(dir)
++	require.NoError(t, err)
++	require.Empty(t, entries)
++
++	server.status, server.body = 200, geoSite(t, "new.example")
++	require.NoError(t, geodata.InitGeoSite())
++	onlyFile(t, dir, server.body)
++}
++
++func TestFetcherTriesSourcesUntilOneIsAccepted(t *testing.T) {
++	server := newGeoServer(t)
++	dir := home(t, server)
++	good := geoSite(t, "new.example")
++	var asked []string
++	geodata.SetFetcher(func(asset geodata.AssetType, url string, accept func([]byte) error) error {
++		asked = append(asked, string(asset)+" "+url)
++		require.Error(t, accept([]byte("garbage")))
++		return accept(good)
++	})
++	require.NoError(t, updater.UpdateGeoSite())
++	require.Equal(t, []string{"geosite " + server.URL + "/geosite.dat"}, asked)
++	onlyFile(t, dir, good)
++
++	cancelled := errors.New("cancelled")
++	geodata.SetFetcher(func(geodata.AssetType, string, func([]byte) error) error { return cancelled })
++	require.ErrorIs(t, updater.UpdateGeoSite(), cancelled)
++	onlyFile(t, dir, good)
++}
++
++func TestCheckRejectsOtherFormats(t *testing.T) {
++	site := geoSite(t, "a.example")
++	require.NoError(t, geodata.Check(geodata.AssetGeoSite, site))
++	for _, asset := range []geodata.AssetType{geodata.AssetMMDB, geodata.AssetASN} {
++		require.Error(t, geodata.Check(asset, site), asset)
++	}
++}
+diff --git a/component/geodata/init.go b/component/geodata/init.go
+index e8698431..661492c0 100644
+--- a/component/geodata/init.go
++++ b/component/geodata/init.go
+@@ -1,22 +1,14 @@
+ package geodata
+ 
+ import (
+-	"context"
+-	"crypto/sha256"
+ 	"fmt"
+-	"io"
+ 	"os"
+-	"path/filepath"
+ 	"sync"
+-	"time"
+ 
+ 	"github.com/metacubex/mihomo/common/atomic"
+-	mihomoHttp "github.com/metacubex/mihomo/component/http"
+ 	"github.com/metacubex/mihomo/component/mmdb"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+-
+-	"github.com/metacubex/http"
+ )
+ 
+ var (
+@@ -70,69 +62,6 @@ func SetASNUrl(url string) {
+ 	asnUrl = url
+ }
+ 
+-// downloadToPath downloads the database asset from url to path. ClashFest core patch 0046: with a
+-// geox-sha256 pin for asset it goes through a temporary file that replaces path only when it matches.
+-func downloadToPath(asset AssetType, url string, path string) (err error) {
+-	if pinned(asset) {
+-		return downloadPinned(asset, url, path)
+-	}
+-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
+-	defer cancel()
+-	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil)
+-	if err != nil {
+-		return
+-	}
+-	defer resp.Body.Close()
+-
+-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+-	if err != nil {
+-		return err
+-	}
+-	defer f.Close()
+-	_, err = io.Copy(f, resp.Body)
+-
+-	return err
+-}
+-
+-// downloadPinned is downloadToPath for a pinned asset.
+-func downloadPinned(asset AssetType, url string, path string) (err error) {
+-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
+-	defer cancel()
+-	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil)
+-	if err != nil {
+-		return
+-	}
+-	defer resp.Body.Close()
+-
+-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+-	if err != nil {
+-		return err
+-	}
+-	tmpPath := f.Name()
+-	defer func() {
+-		if err != nil {
+-			_ = os.Remove(tmpPath)
+-		}
+-	}()
+-	h := sha256.New()
+-	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+-	if closeErr := f.Close(); err == nil {
+-		err = closeErr
+-	}
+-	if err != nil {
+-		return err
+-	}
+-	var digest [sha256.Size]byte
+-	copy(digest[:], h.Sum(nil))
+-	if err = VerifyRemoteDigest(asset, digest); err != nil {
+-		return err
+-	}
+-	if err = os.Chmod(tmpPath, 0o644); err != nil {
+-		return err
+-	}
+-	return os.Rename(tmpPath, path)
+-}
+-
+ func InitGeoSite() error {
+ 	geoSiteEnable.Store(true)
+ 	initGeoSiteMutex.Lock()
+@@ -151,10 +80,7 @@ func InitGeoSite() error {
+ 			err = verifyExistingAsset(AssetGeoSite, C.Path.GeoSite()) // ClashFest core patch 0046
+ 		}
+ 		if err != nil {
+-			log.Warnln("GeoSite.dat invalid, remove and download: %s", err)
+-			if err := os.Remove(C.Path.GeoSite()); err != nil {
+-				return fmt.Errorf("can't remove invalid GeoSite.dat: %s", err.Error())
+-			}
++			log.Warnln("GeoSite.dat invalid, download it again: %s", err)
+ 			if err := downloadToPath(AssetGeoSite, GeoSiteUrl(), C.Path.GeoSite()); err != nil {
+ 				return fmt.Errorf("can't download GeoSite.dat: %s", err.Error())
+ 			}
+@@ -184,10 +110,7 @@ func InitGeoIP() error {
+ 				err = verifyExistingAsset(AssetGeoIP, C.Path.GeoIP()) // ClashFest core patch 0046
+ 			}
+ 			if err != nil {
+-				log.Warnln("GeoIP.dat invalid, remove and download: %s", err)
+-				if err := os.Remove(C.Path.GeoIP()); err != nil {
+-					return fmt.Errorf("can't remove invalid GeoIP.dat: %s", err.Error())
+-				}
++				log.Warnln("GeoIP.dat invalid, download it again: %s", err)
+ 				if err := downloadToPath(AssetGeoIP, GeoIpUrl(), C.Path.GeoIP()); err != nil {
+ 					return fmt.Errorf("can't download GeoIP.dat: %s", err.Error())
+ 				}
+@@ -207,10 +130,7 @@ func InitGeoIP() error {
+ 	if initGeoIP != 2 {
+ 		// ClashFest core patch 0046: a pinned MMDB with another SHA-256 is replaced as well
+ 		if !mmdb.Verify(C.Path.MMDB()) || verifyExistingAsset(AssetMMDB, C.Path.MMDB()) != nil {
+-			log.Warnln("MMDB invalid, remove and download")
+-			if err := os.Remove(C.Path.MMDB()); err != nil {
+-				return fmt.Errorf("can't remove invalid MMDB: %s", err.Error())
+-			}
++			log.Warnln("MMDB invalid, download it again")
+ 			if err := downloadToPath(AssetMMDB, MmdbUrl(), C.Path.MMDB()); err != nil {
+ 				return fmt.Errorf("can't download MMDB: %s", err.Error())
+ 			}
+@@ -235,10 +155,7 @@ func InitASN() error {
+ 	if !initASN {
+ 		// ClashFest core patch 0046: a pinned ASN database with another SHA-256 is replaced as well
+ 		if !mmdb.Verify(C.Path.ASN()) || verifyExistingAsset(AssetASN, C.Path.ASN()) != nil {
+-			log.Warnln("ASN invalid, remove and download")
+-			if err := os.Remove(C.Path.ASN()); err != nil {
+-				return fmt.Errorf("can't remove invalid ASN: %s", err.Error())
+-			}
++			log.Warnln("ASN invalid, download it again")
+ 			if err := downloadToPath(AssetASN, ASNUrl(), C.Path.ASN()); err != nil {
+ 				return fmt.Errorf("can't download ASN: %s", err.Error())
+ 			}
+diff --git a/component/geodata/pin_test.go b/component/geodata/pin_test.go
+index ea3a50b8..2e28ca57 100644
+--- a/component/geodata/pin_test.go
++++ b/component/geodata/pin_test.go
+@@ -3,12 +3,9 @@ package geodata
+ // ClashFest core patch 0046: geox-sha256 pins.
+ 
+ import (
+-	"bytes"
+ 	"crypto/sha256"
+ 	"errors"
+ 	"fmt"
+-	"net/http"
+-	"net/http/httptest"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+@@ -81,46 +78,3 @@ func TestExistingAssetMustMatchCurrentPin(t *testing.T) {
+ 		t.Fatal("an existing file bypassed the pin")
+ 	}
+ }
+-
+-func TestPinnedDownload(t *testing.T) {
+-	payload := []byte("candidate database")
+-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(payload) }))
+-	defer srv.Close()
+-	dir := t.TempDir()
+-	path := filepath.Join(dir, "GeoSite.dat")
+-	old := bytes.Repeat([]byte{'x'}, 100)
+-	if err := os.WriteFile(path, old, 0o644); err != nil {
+-		t.Fatal(err)
+-	}
+-
+-	// a download with another SHA-256 leaves the old file and no temporary file
+-	usePins(t, VerificationPolicy{GeoSite: fmt.Sprintf("%064x", 1)})
+-	if err := downloadToPath(AssetGeoSite, srv.URL, path); !errors.Is(err, ErrAssetPinMismatch) {
+-		t.Fatalf("want a pin mismatch, got %v", err)
+-	}
+-	if got, _ := os.ReadFile(path); !bytes.Equal(got, old) {
+-		t.Fatal("a rejected download replaced the file")
+-	}
+-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+-		t.Fatalf("temporary files left behind: %v", entries)
+-	}
+-
+-	// the matching one replaces the file as a whole
+-	SetVerificationPolicy(VerificationPolicy{GeoSite: pinOf(payload)})
+-	if err := downloadToPath(AssetGeoSite, srv.URL, path); err != nil {
+-		t.Fatal(err)
+-	}
+-	if got, _ := os.ReadFile(path); !bytes.Equal(got, payload) {
+-		t.Fatalf("file has %q", got)
+-	}
+-
+-	// without a pin mihomo's download runs
+-	SetVerificationPolicy(VerificationPolicy{})
+-	fresh := filepath.Join(dir, "GeoIP.dat")
+-	if err := downloadToPath(AssetGeoIP, srv.URL, fresh); err != nil {
+-		t.Fatal(err)
+-	}
+-	if got, _ := os.ReadFile(fresh); !bytes.Equal(got, payload) {
+-		t.Fatalf("file has %q", got)
+-	}
+-}
+diff --git a/component/updater/update_geo.go b/component/updater/update_geo.go
+index 048a6265..b06fc33b 100644
+--- a/component/updater/update_geo.go
++++ b/component/updater/update_geo.go
+@@ -1,7 +1,6 @@
+ package updater
+ 
+ import (
+-	"context"
+ 	"errors"
+ 	"fmt"
+ 	"os"
+@@ -13,11 +12,9 @@ import (
+ 	"github.com/metacubex/mihomo/component/geodata"
+ 	_ "github.com/metacubex/mihomo/component/geodata/standard"
+ 	"github.com/metacubex/mihomo/component/mmdb"
+-	"github.com/metacubex/mihomo/component/resource"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ 
+-	"github.com/oschwald/maxminddb-golang"
+ 	"golang.org/x/sync/errgroup"
+ )
+ 
+@@ -44,142 +41,55 @@ func SetGeoUpdateInterval(newGeoUpdateInterval int) {
+ 	updateInterval = newGeoUpdateInterval
+ }
+ 
+-func UpdateMMDB() (err error) {
+-	vehicle := resource.NewHTTPVehicle(geodata.MmdbUrl(), C.Path.MMDB(), "", nil, defaultHttpTimeout, 0)
++// updateDatabase fetches a database and replaces the one at path when it is
++// another one; replace runs the write between closing and reopening the old
++// file (ClashFest core patch 0054: one way to download, check and store a
++// database, geodata.Fetch, for the first download and for updates).
++func updateDatabase(asset geodata.AssetType, url, path string, replace func(write func() error) error) error {
+ 	var oldHash utils.HashType
+-	if buf, err := os.ReadFile(vehicle.Path()); err == nil {
++	if buf, err := os.ReadFile(path); err == nil {
+ 		oldHash = utils.MakeHash(buf)
+ 	}
+-	data, hash, err := vehicle.Read(context.Background(), oldHash)
+-	if err != nil {
+-		return fmt.Errorf("can't download MMDB database file: %w", err)
+-	}
+-	// ClashFest core patch 0046: a pinned database with another SHA-256 is refused (no pin: nil)
+-	if err = geodata.VerifyRemoteAsset(geodata.AssetMMDB, data); err != nil {
+-		return fmt.Errorf("authenticate MMDB database file: %w", err)
+-	}
+-	if oldHash.Equal(hash) { // same hash, ignored
+-		return nil
+-	}
+-	if len(data) == 0 {
+-		return fmt.Errorf("can't download MMDB database file: no data")
+-	}
+-
+-	instance, err := maxminddb.FromBytes(data)
++	err := geodata.Fetch(asset, url, func(data []byte) error {
++		if oldHash.Equal(utils.MakeHash(data)) { // same hash, ignored
++			return nil
++		}
++		return replace(func() error { return geodata.WriteDatabase(path, data) })
++	})
+ 	if err != nil {
+-		return fmt.Errorf("invalid MMDB database file: %s", err)
+-	}
+-	_ = instance.Close()
+-
+-	defer mmdb.ReloadIP()
+-	mmdb.IPInstance().Reader.Close() //  mmdb is loaded with mmap, so it needs to be closed before overwriting the file
+-	if err = vehicle.Write(data); err != nil {
+-		return fmt.Errorf("can't save MMDB database file: %w", err)
++		return fmt.Errorf("can't update %s database: %w", asset, err)
+ 	}
+ 	return nil
+ }
+ 
+-func UpdateASN() (err error) {
+-	vehicle := resource.NewHTTPVehicle(geodata.ASNUrl(), C.Path.ASN(), "", nil, defaultHttpTimeout, 0)
+-	var oldHash utils.HashType
+-	if buf, err := os.ReadFile(vehicle.Path()); err == nil {
+-		oldHash = utils.MakeHash(buf)
+-	}
+-	data, hash, err := vehicle.Read(context.Background(), oldHash)
+-	if err != nil {
+-		return fmt.Errorf("can't download ASN database file: %w", err)
+-	}
+-	// ClashFest core patch 0046: a pinned database with another SHA-256 is refused (no pin: nil)
+-	if err = geodata.VerifyRemoteAsset(geodata.AssetASN, data); err != nil {
+-		return fmt.Errorf("authenticate ASN database file: %w", err)
+-	}
+-	if oldHash.Equal(hash) { // same hash, ignored
+-		return nil
+-	}
+-	if len(data) == 0 {
+-		return fmt.Errorf("can't download ASN database file: no data")
+-	}
+-
+-	instance, err := maxminddb.FromBytes(data)
+-	if err != nil {
+-		return fmt.Errorf("invalid ASN database file: %s", err)
+-	}
+-	_ = instance.Close()
+-
+-	defer mmdb.ReloadASN()
+-	mmdb.ASNInstance().Reader.Close() //  mmdb is loaded with mmap, so it needs to be closed before overwriting the file
+-	if err = vehicle.Write(data); err != nil {
+-		return fmt.Errorf("can't save ASN database file: %w", err)
+-	}
+-	return nil
++func UpdateMMDB() error {
++	return updateDatabase(geodata.AssetMMDB, geodata.MmdbUrl(), C.Path.MMDB(), func(write func() error) error {
++		defer mmdb.ReloadIP()
++		mmdb.IPInstance().Reader.Close() //  mmdb is loaded with mmap, so it needs to be closed before overwriting the file
++		return write()
++	})
+ }
+ 
+-func UpdateGeoIp() (err error) {
+-	geoLoader, err := geodata.GetGeoDataLoader("standard")
+-
+-	vehicle := resource.NewHTTPVehicle(geodata.GeoIpUrl(), C.Path.GeoIP(), "", nil, defaultHttpTimeout, 0)
+-	var oldHash utils.HashType
+-	if buf, err := os.ReadFile(vehicle.Path()); err == nil {
+-		oldHash = utils.MakeHash(buf)
+-	}
+-	data, hash, err := vehicle.Read(context.Background(), oldHash)
+-	if err != nil {
+-		return fmt.Errorf("can't download GeoIP database file: %w", err)
+-	}
+-	// ClashFest core patch 0046: a pinned database with another SHA-256 is refused (no pin: nil)
+-	if err = geodata.VerifyRemoteAsset(geodata.AssetGeoIP, data); err != nil {
+-		return fmt.Errorf("authenticate GeoIP database file: %w", err)
+-	}
+-	if oldHash.Equal(hash) { // same hash, ignored
+-		return nil
+-	}
+-	if len(data) == 0 {
+-		return fmt.Errorf("can't download GeoIP database file: no data")
+-	}
+-
+-	if _, err = geoLoader.LoadIPByBytes(data, "cn"); err != nil {
+-		return fmt.Errorf("invalid GeoIP database file: %s", err)
+-	}
+-
+-	defer geodata.ClearGeoIPCache()
+-	if err = vehicle.Write(data); err != nil {
+-		return fmt.Errorf("can't save GeoIP database file: %w", err)
+-	}
+-	return nil
++func UpdateASN() error {
++	return updateDatabase(geodata.AssetASN, geodata.ASNUrl(), C.Path.ASN(), func(write func() error) error {
++		defer mmdb.ReloadASN()
++		mmdb.ASNInstance().Reader.Close() //  mmdb is loaded with mmap, so it needs to be closed before overwriting the file
++		return write()
++	})
+ }
+ 
+-func UpdateGeoSite() (err error) {
+-	geoLoader, err := geodata.GetGeoDataLoader("standard")
+-
+-	vehicle := resource.NewHTTPVehicle(geodata.GeoSiteUrl(), C.Path.GeoSite(), "", nil, defaultHttpTimeout, 0)
+-	var oldHash utils.HashType
+-	if buf, err := os.ReadFile(vehicle.Path()); err == nil {
+-		oldHash = utils.MakeHash(buf)
+-	}
+-	data, hash, err := vehicle.Read(context.Background(), oldHash)
+-	if err != nil {
+-		return fmt.Errorf("can't download GeoSite database file: %w", err)
+-	}
+-	// ClashFest core patch 0046: a pinned database with another SHA-256 is refused (no pin: nil)
+-	if err = geodata.VerifyRemoteAsset(geodata.AssetGeoSite, data); err != nil {
+-		return fmt.Errorf("authenticate GeoSite database file: %w", err)
+-	}
+-	if oldHash.Equal(hash) { // same hash, ignored
+-		return nil
+-	}
+-	if len(data) == 0 {
+-		return fmt.Errorf("can't download GeoSite database file: no data")
+-	}
+-
+-	if _, err = geoLoader.LoadSiteByBytes(data, "cn"); err != nil {
+-		return fmt.Errorf("invalid GeoSite database file: %s", err)
+-	}
++func UpdateGeoIp() error {
++	return updateDatabase(geodata.AssetGeoIP, geodata.GeoIpUrl(), C.Path.GeoIP(), func(write func() error) error {
++		defer geodata.ClearGeoIPCache()
++		return write()
++	})
++}
+ 
+-	defer geodata.ClearGeoSiteCache()
+-	if err = vehicle.Write(data); err != nil {
+-		return fmt.Errorf("can't save GeoSite database file: %w", err)
+-	}
+-	return nil
++func UpdateGeoSite() error {
++	return updateDatabase(geodata.AssetGeoSite, geodata.GeoSiteUrl(), C.Path.GeoSite(), func(write func() error) error {
++		defer geodata.ClearGeoSiteCache()
++		return write()
++	})
+ }
+ 
+ func updateGeoDatabases() error {
