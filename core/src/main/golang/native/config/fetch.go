@@ -22,6 +22,7 @@ import (
 	"cfa/native/config/fetchheaders"
 
 	clashHttp "github.com/metacubex/mihomo/component/http"
+	"github.com/metacubex/mihomo/component/resource"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/log"
 )
@@ -102,7 +103,9 @@ func openUrl(ctx context.Context, url string, includeSubscriptionHeaders bool, v
 	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, hdr, nil, options...)
 
 	if err != nil {
-		return nil, nil, err
+		// The error quotes the address, and the token of a subscription is in it. It goes to
+		// the log and to the screen.
+		return nil, nil, resource.RedactURLs(err)
 	}
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -231,7 +234,7 @@ func fetch(url *U.URL, file string, timeout time.Duration, includeSubscriptionHe
 	case "content":
 		reader, err = openContent(url.String())
 	default:
-		err = fmt.Errorf("unsupported scheme %s of %s", url.Scheme, url)
+		err = fmt.Errorf("unsupported scheme %q", url.Scheme)
 	}
 
 	if err != nil {
