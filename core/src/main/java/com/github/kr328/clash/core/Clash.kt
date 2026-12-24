@@ -69,6 +69,14 @@ object Clash {
         return Bridge.nativeQueryTrafficTotal()
     }
 
+    /**
+     * The device is on another network, named by [key] (the same string whenever it returns there);
+     * empty when there is none. Automatic desync strategies are chosen per network.
+     */
+    fun notifyNetworkChanged(key: String) {
+        Bridge.nativeNotifyNetworkChanged(key)
+    }
+
     fun notifyDnsChanged(dns: List<String>) {
         Bridge.nativeNotifyDnsChanged(dns.toSet().joinToString(separator = ","))
     }

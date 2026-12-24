@@ -183,11 +183,50 @@ type Catalog struct {
 	Skipped []SkippedPreset `json:"skipped"`
 }
 
+// Presets of ours next to the library's; docs/desync-strategy-selection.md has
+// the measurements behind the numbers.
+const (
+	// splitAfterSNI splits the records one byte into the server name and ends
+	// the first TCP segment after the name. The cut has to be behind the
+	// longest names in use: those of YouTube's video servers have 41 bytes,
+	// and a cut inside the name leaves its rest readable in the next segment.
+	splitAfterSNI = "tlsrec-1s-split-64s"
+	// disorderSNI loses the first byte at the first router and sends the name
+	// in small pieces after it, more of them (eight or more) than the filter
+	// holds back while it waits for the missing one.
+	disorderSNI = "disorder-sni-pieces"
+)
+
+func ownPresets(caps lib.Capabilities) []presets.Preset {
+	fromSNI := func(offsets ...int) (out []lib.Pos) {
+		for _, o := range offsets {
+			out = append(out, lib.Pos{Offset: o, FromSNI: true})
+		}
+		return out
+	}
+	own := []presets.Preset{{
+		Name:        splitAfterSNI,
+		Description: "TLS records split 1 byte into the server name and TCP writes split 64 bytes after its start (--tlsrec 1+s --split 64+s)",
+		Rank:        0,
+		Options:     lib.Options{TLSRec: fromSNI(1), Split: fromSNI(64)},
+	}}
+	if caps.Disorder.Supported {
+		own = append(own, presets.Preset{
+			Name:        disorderSNI,
+			Description: "split after byte 1 and in nine places around the server name, first piece sent with hop limit 1",
+			Rank:        0,
+			Options:     lib.Options{Split: append([]lib.Pos{{Offset: 1}}, fromSNI(1, 3, 6, 9, 12, 15, 20, 25, 30)...), Disorder: true},
+		})
+	}
+	return own
+}
+
 // catalogFor builds the catalog for caps. The baseline (no transformation) is
 // left out: a desync outbound without one is a configuration error.
 func catalogFor(caps lib.Capabilities) Catalog {
 	c := Catalog{TCP: []Preset{}, UDP: []Preset{}, Skipped: []SkippedPreset{}}
 	tcp, skipped := presets.Available(caps)
+	tcp = append(ownPresets(caps), tcp...)
 	for _, s := range skipped {
 		c.Skipped = append(c.Skipped, SkippedPreset{Kind: "tcp", Name: s.Name, Reason: s.Reason})
 	}

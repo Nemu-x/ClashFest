@@ -13,23 +13,38 @@ type Service struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
 	Domains []string `json:"domains"`
-	// TestURL is what automatic strategy selection fetches through each
-	// candidate: an HTTPS URL of the service, so a candidate passes only
-	// when the TLS handshake gets through the filter.
+	// TestURL is an HTTPS page of the service, its only probe without Probes.
 	TestURL string `json:"testUrl"`
-	// TransferURL is a page of the service large enough to show a connection
-	// that freezes after the first tens of kilobytes (transfer.go); empty
-	// uses TestURL. Not sent to the UI.
-	TransferURL string `json:"-"`
+	// Probes are what a strategy has to deliver before automatic selection
+	// calls it working (probe.go): one per kind of content that has a host of
+	// its own, the main page first.
+	Probes []Check `json:"-"`
+	// ProbeHosts are further hosts whose addresses are checked with the last
+	// download: they share its servers and have no public file of their own.
+	ProbeHosts []string `json:"-"`
+	// SharedServers: any server of the service answers for every host of it,
+	// so a host whose own addresses freeze can use another's.
+	SharedServers bool `json:"-"`
 }
 
 var services = []Service{
-	{ID: "youtube", Name: "YouTube", TestURL: "https://www.youtube.com/generate_204", TransferURL: "https://www.youtube.com/", Domains: []string{
+	{ID: "youtube", Name: "YouTube", TestURL: "https://www.youtube.com/generate_204", Probes: []Check{
+		{URL: "https://www.youtube.com/", MinBytes: probeBytes},
+		{URL: "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg", MinBytes: probeBytes},
+		{URL: "https://redirector.googlevideo.com/report_mapping", MinBytes: probeBytes},
+		{URL: "https://redirector.googlevideo.com/report_mapping?di=no", Video: true},
+	}, Domains: []string{
 		"youtube.com", "youtu.be", "yt.be", "youtube-nocookie.com", "youtubekids.com",
 		"googlevideo.com", "ytimg.com", "ggpht.com",
 		"youtubei.googleapis.com", "youtube.googleapis.com", "yt3.googleusercontent.com",
 	}},
-	{ID: "discord", Name: "Discord", TestURL: "https://discord.com/api/v9/gateway", TransferURL: "https://discord.com/login", Domains: []string{
+	{ID: "discord", Name: "Discord", TestURL: "https://discord.com/api/v9/gateway", Probes: []Check{
+		{URL: "https://discord.com/login", MinBytes: sweepBytes},
+		// The list of blocked domains every client downloads.
+		{URL: "https://cdn.discordapp.com/bad-domains/updated_hashes.json", MinBytes: probeBytes},
+		// Messages come over this WebSocket; the server greets first.
+		{URL: "https://gateway.discord.gg/?v=10&encoding=json", WebSocket: true, Greeting: `"op":10`},
+	}, SharedServers: true, ProbeHosts: []string{"gateway.discord.gg", "media.discordapp.net"}, Domains: []string{
 		"discord.com", "discord.gg", "discord.media", "discord.co", "discord.dev", "discord.new",
 		"discord.gift", "discordapp.com", "discordapp.net", "discordcdn.com", "discordstatus.com", "dis.gd",
 	}},
@@ -45,7 +60,7 @@ var services = []Service{
 	{ID: "telegram", Name: "Telegram (web)", TestURL: "https://telegram.org/", Domains: []string{
 		"telegram.org", "telegram.me", "t.me", "telesco.pe", "telegra.ph",
 	}},
-	{ID: "linkedin", Name: "LinkedIn", TestURL: "https://linkedin.com/", Domains: []string{
+	{ID: "linkedin", Name: "LinkedIn", TestURL: "https://www.linkedin.com/", Domains: []string{
 		"linkedin.com", "licdn.com", "lnkd.in",
 	}},
 }

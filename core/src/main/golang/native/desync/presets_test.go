@@ -71,6 +71,11 @@ func TestPresetOptionsRoundTripThroughOutbound(t *testing.T) {
 	}
 	for _, p := range c.TCP {
 		m, ok := presets.ByID(p.ID)
+		for _, own := range ownPresets(lib.PlatformCapabilities()) {
+			if p.ID == own.ID() {
+				m.TCP, ok = &own, true
+			}
+		}
 		if !ok || m.TCP == nil {
 			t.Fatalf("%s: ID %s not in the library catalog", p.Name, p.ID)
 		}

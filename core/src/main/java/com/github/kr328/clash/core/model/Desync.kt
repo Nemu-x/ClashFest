@@ -139,14 +139,16 @@ data class DesyncProxyStatus(
     val udpDiagnostics: JsonObject? = null,
 )
 
-/** A fallback group over desync candidates (automatic selection): the candidate it uses [now]. */
+/** A route with automatic strategy selection: the candidate it uses [now]. */
 @Serializable
 data class DesyncRouteStatus(
     val name: String,
     val now: String = "",
-    /** Every candidate has been checked; with ![working], no strategy gets through (needs a VPN). */
+    /** The core has decided on this network; with ![working], no strategy carries the service (needs a VPN). */
     val checked: Boolean = false,
     val working: Boolean = false,
+    /** Not [working], but part of the service gets through (say, pages without video). */
+    val partial: Boolean = false,
     /** A route of desync on top of a subscription: not [working] means it goes the subscription's way. */
     val overlay: Boolean = false,
 )

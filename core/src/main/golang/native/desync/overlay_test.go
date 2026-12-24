@@ -1,16 +1,12 @@
 package desync
 
 import (
-	"context"
-	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/config"
-	C "github.com/metacubex/mihomo/constant"
 	"gopkg.in/yaml.v3"
 )
 
@@ -84,12 +80,13 @@ func TestComposeOverlayKeepsTheSubscription(t *testing.T) {
 
 	// Candidates fall back to the subscription's resolver when its direct
 	// nameservers answer nothing.
-	if n := strings.Count(out, "dns-fallback: true"); n != 8 {
-		t.Errorf("dns-fallback on %d candidates, want 8", n)
+	want := 2 * len(autoCandidates(testCatalog(t)))
+	if n := strings.Count(out, "dns-fallback: true"); n != want {
+		t.Errorf("dns-fallback on %d candidates, want %d", n, want)
 	}
 	// IPv4 only, so a block-page AAAA alone counts as empty and falls back.
-	if n := strings.Count(out, "ip-version: ipv4"); n != 8 {
-		t.Errorf("ip-version ipv4 on %d candidates, want 8", n)
+	if n := strings.Count(out, "ip-version: ipv4"); n != want {
+		t.Errorf("ip-version ipv4 on %d candidates, want %d", n, want)
 	}
 
 	// DNS as fetched.
@@ -152,61 +149,6 @@ func TestComposeOverlayRefusesANameClash(t *testing.T) {
 	if _, err := composeOverlay([]byte(base), overlayRequest(), testCatalog(t)); err == nil {
 		t.Fatal("no error for a subscription outbound named desync-discord")
 	}
-}
-
-func TestOverlayRoutingStartsOnTheSubscriptionAndSwitches(t *testing.T) {
-	_, cfg := composeTestOverlay(t)
-
-	var mu sync.Mutex
-	pass := map[string]bool{"desync-discord~tlsrec-1s-split-1": true}
-	f := useFakeTransfer(t)
-	transferTest = func(ctx context.Context, p C.Proxy, target *url.URL, minBytes, maxBytes int64, stall time.Duration) (int64, error) {
-		mu.Lock()
-		ok := pass[p.Name()]
-		mu.Unlock()
-		if ok {
-			return maxBytes, nil
-		}
-		return f.test(ctx, p, target, minBytes, maxBytes, stall)
-	}
-	oldRecheck := overlayRecheck
-	overlayRecheck = 50 * time.Millisecond
-	t.Cleanup(func() { overlayRecheck = oldRecheck; StopOverlayRouting() })
-
-	now := func(name string) string {
-		return cfg.Proxies[name].Adapter().(*outboundgroup.Selector).Now()
-	}
-	// Block the checks until the safe start is observed.
-	mu.Lock()
-	startOverlayRouting(cfg.Proxies, cfg.Rules)
-	if got := now("desync-discord"); got != "Proxy" {
-		t.Errorf("discord starts on %s, want the subscription's Proxy", got)
-	}
-	if got := now("desync-youtube"); got != "Video" {
-		t.Errorf("youtube starts on %s, want the subscription's Video", got)
-	}
-	mu.Unlock()
-
-	waitFor(t, "discord on its candidate", func() bool { return now("desync-discord") == "desync-discord~tlsrec-1s-split-1" })
-	waitFor(t, "youtube checked", func() bool { _, ok := overlayVerdicts.Load("desync-youtube"); return ok })
-	if got := now("desync-youtube"); got != "Video" {
-		t.Errorf("youtube with no working candidate uses %s, want Video", got)
-	}
-	st := collectStatus(cfg.Proxies, nil)
-	for _, r := range st.Routes {
-		if r.Name == "desync-discord" && (!r.Overlay || !r.Checked || !r.Working) {
-			t.Errorf("discord status = %+v", r)
-		}
-		if r.Name == "desync-youtube" && (!r.Overlay || !r.Checked || r.Working) {
-			t.Errorf("youtube status = %+v", r)
-		}
-	}
-
-	// The strategy stops working: back to the subscription.
-	mu.Lock()
-	pass = map[string]bool{}
-	mu.Unlock()
-	waitFor(t, "discord back on Proxy", func() bool { return now("desync-discord") == "Proxy" })
 }
 
 func TestSubscriptionTargetSkipsTheOverlayAndPass(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"cfa/native/app"
+	"cfa/native/desync"
 	"cfa/native/tunnel"
 
 	"github.com/metacubex/mihomo/component/powersave"
@@ -203,6 +204,12 @@ func patchSelector(selector, name C.c_string) C.int {
 	defer guard("patchSelector")()
 	s := C.GoString(selector)
 	n := C.GoString(name)
+
+	// Automatic strategy selection owns its groups; a stored choice of an
+	// earlier session must not come back over it.
+	if desync.Managed(s) {
+		return 0
+	}
 
 	if tunnel.PatchSelector(s, n) {
 		return 1

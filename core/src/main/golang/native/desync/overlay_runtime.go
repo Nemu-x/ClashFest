@@ -1,127 +1,81 @@
 package desync
 
-// Run-time side of the desync overlay (overlay.go): which member each overlay
-// group uses.
+// The desync routes of a running config, for the selection (selector.go).
 //
-// When a config loads, every overlay group first takes the outbound the
-// subscription's own rules pick for the service (the engine's rules, matched
+// Two kinds of config have them. A desync-only profile (generate.go) has a
+// select group of candidates per route. The overlay (overlay.go) adds a hidden
+// select group per route to a subscription, whose members are the candidates
+// and every outbound the subscription's rules can name; such a route starts on
+// the outbound those rules pick for the service (the engine's rules, matched
 // for the service's host with the overlay's rules skipped), so traffic flows
-// exactly as without the overlay. Then, in the background, the candidates are
-// fetched with the transfer test in order; the first that carries the service
-// becomes the group's choice. A check every transferRecheck repeats this, so
-// a strategy that stops working falls back to the subscription and a working
-// one is taken again. Nothing waits on the network: loading never blocks.
+// exactly as without the overlay until a strategy is known to work.
 
 import (
-	"context"
 	"net/url"
+	"sort"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/adapter/outbound"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/log"
-	"github.com/metacubex/mihomo/tunnel"
 )
 
-// overlayRoute is one overlay group of the running config.
-type overlayRoute struct {
-	group      C.Proxy
-	name       string
-	candidates []C.Proxy
-	// fallback is what the subscription routes the service to.
-	fallback string
-	target   *url.URL
-	minBytes int64
-}
-
-// overlayVerdict is the last decision for a route.
-type overlayVerdict struct {
-	// desync: a candidate carries the service and the group uses it.
-	desync bool
-	at     time.Time
-}
-
-var (
-	overlayMu       sync.Mutex
-	overlayCancel   context.CancelFunc
-	overlayVerdicts sync.Map // route name -> overlayVerdict
-
-	// overlayRecheck is replaced in tests.
-	overlayRecheck = transferRecheck
-)
-
-// StartOverlayRouting sets up the overlay groups of the config the engine
-// just loaded and starts their checks; it replaces the checks of the previous
-// config. A config without overlay groups only stops them.
-func StartOverlayRouting() {
-	startOverlayRouting(tunnel.Proxies(), tunnel.Rules())
-}
-
-func startOverlayRouting(proxies map[string]C.Proxy, rules []C.Rule) {
-	StopOverlayRouting()
-	routes := overlayRoutes(proxies, rules)
-	if len(routes) == 0 {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	overlayMu.Lock()
-	overlayCancel = cancel
-	overlayMu.Unlock()
-	for _, r := range routes {
-		selectMember(r, r.fallback)
-		go r.run(ctx)
-	}
-}
-
-// StopOverlayRouting stops the checks; called before another config loads
-// and when the core stops.
-func StopOverlayRouting() {
-	overlayMu.Lock()
-	if overlayCancel != nil {
-		overlayCancel()
-		overlayCancel = nil
-	}
-	overlayMu.Unlock()
-	overlayVerdicts.Range(func(k, _ any) bool { overlayVerdicts.Delete(k); return true })
-}
-
-// overlayRoutes finds the overlay groups: hidden select groups named desync-*
-// whose candidate members are desync proxies named after the group.
-func overlayRoutes(proxies map[string]C.Proxy, rules []C.Rule) []*overlayRoute {
+// findRoutes finds the groups named desync-* whose candidate members are desync
+// proxies named after the group (candidateName). Fallback groups are those of
+// desync-only profiles generated before 1.6.
+func findRoutes(proxies map[string]C.Proxy, rules []C.Rule) []*route {
 	groups := map[string]bool{}
-	var routes []*overlayRoute
+	var routes []*route
 	for name, p := range proxies {
-		if !strings.HasPrefix(name, "desync-") || p.Type() != C.Selector {
+		if !strings.HasPrefix(name, "desync-") || p.Type() != C.Selector && p.Type() != C.Fallback {
 			continue
 		}
-		g, ok := p.Adapter().(*outboundgroup.Selector)
+		g, ok := p.Adapter().(interface{ Proxies() []C.Proxy })
 		if !ok {
 			continue
 		}
-		r := &overlayRoute{group: p, name: name}
+		r := &route{group: p, name: name}
+		others := false
 		for _, m := range g.Proxies() {
-			if m.Type() == C.Desync && strings.HasPrefix(m.Name(), name+"~") {
-				r.candidates = append(r.candidates, m)
+			if m.Type() != C.Desync || !strings.HasPrefix(m.Name(), name+"~") {
+				others = true
+				continue
+			}
+			if d, ok := outbound.AsDesync(m.Adapter()); ok {
+				r.candidates = append(r.candidates, &candidate{name: m.Name(), proxy: m, out: d})
 			}
 		}
 		if len(r.candidates) == 0 {
 			continue
 		}
-		groups[name] = true
+		if others {
+			groups[name] = true
+			r.fallback = "DIRECT" // replaced below
+		}
 		routes = append(routes, r)
 	}
+	sort.Slice(routes, func(i, j int) bool { return routes[i].name < routes[j].name })
 	for _, r := range routes {
 		host := routeHost(r.name, rules)
-		testURL := "https://" + host + "/"
+		r.domains = routeDomains(r.name, rules)
+		r.probes, r.hosts = probesOf(r)
 		if s, ok := serviceOfRoute(r.name); ok {
-			testURL = s.TestURL
+			r.shared = s.SharedServers
 		}
-		r.target, r.minBytes, _ = transferTarget(r.name, testURL)
-		r.fallback = subscriptionTarget(host, groups, rules, proxies)
+		if r.fallback != "" {
+			r.fallback = subscriptionTarget(host, groups, rules, proxies)
+		}
 	}
 	return routes
+}
+
+func routeDomains(routeName string, rules []C.Rule) []string {
+	var out []string
+	for _, r := range rules {
+		if r.Adapter() == routeName && r.RuleType() == C.DomainSuffix {
+			out = append(out, r.Payload())
+		}
+	}
+	return out
 }
 
 func serviceOfRoute(routeName string) (Service, bool) {
@@ -174,53 +128,4 @@ func subscriptionTarget(host string, overlay map[string]bool, rules []C.Rule, pr
 		return name
 	}
 	return "DIRECT"
-}
-
-func selectMember(r *overlayRoute, name string) {
-	s, ok := r.group.Adapter().(*outboundgroup.Selector)
-	if !ok {
-		return
-	}
-	if err := s.Set(name); err != nil {
-		log.Warnln("[desync] %s: select %s: %v", r.name, name, err)
-	}
-}
-
-func (r *overlayRoute) run(ctx context.Context) {
-	for {
-		r.check(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(overlayRecheck):
-		}
-	}
-}
-
-// check picks the first candidate that carries the service, else the
-// subscription's outbound.
-func (r *overlayRoute) check(ctx context.Context) {
-	if r.target == nil {
-		return
-	}
-	choice, desync := r.fallback, false
-	for _, p := range r.candidates {
-		tctx, cancel := context.WithTimeout(ctx, transferTimeout)
-		n, err := transferTest(tctx, p, r.target, r.minBytes, transferMaxBytes, transferStall)
-		cancel()
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			log.Infoln("[desync] %s: %s carries %s (%d bytes)", r.name, p.Name(), r.target, n)
-			choice, desync = p.Name(), true
-			break
-		}
-		log.Infoln("[desync] %s: %s does not carry %s: %v", r.name, p.Name(), r.target, err)
-	}
-	if !desync {
-		log.Infoln("[desync] %s: no strategy carries %s, staying on %s", r.name, r.target, r.fallback)
-	}
-	selectMember(r, choice)
-	overlayVerdicts.Store(r.name, overlayVerdict{desync: desync, at: transferNow()})
 }

@@ -132,6 +132,47 @@ class DesyncProfileConfigTest {
     }
 
     @Test
+    fun an_app_update_refreshes_the_base_and_keeps_the_settings() {
+        val dir = Files.createTempDirectory("desync").toFile()
+        try {
+            val base = File(dir, "subscription.yaml").apply { writeText("old: generator\n") }
+            val config = File(dir, "config.yaml").apply { writeText("composed: true\n") }
+            val settings = DesyncProfileSettings(
+                services = listOf("youtube"),
+                customDomains = listOf("example.org"),
+                strategyPresetId = "s30879a4293",
+                udpPresetId = "u1",
+            )
+            val generator = RecordingGenerator(DesyncGeneratedConfig(yaml = generated))
+
+            assertTrue(DesyncProfileConfig.refreshBase(dir, settings.encode(), generator))
+
+            assertEquals(generated, base.readText())
+            assertEquals("composed: true\n", config.readText(), "composition is the next step's job")
+            // A fixed strategy, the UDP preset and the domains are the user's.
+            assertEquals(listOf(settings.toRequest()), generator.requests)
+            assertFalse(DesyncProfileConfig.refreshBase(dir, settings.encode(), generator), "nothing changed")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun a_failed_refresh_keeps_the_config() {
+        val dir = Files.createTempDirectory("desync").toFile()
+        try {
+            val config = File(dir, "config.yaml").apply { writeText("old: true\n") }
+            assertFailsWith<DesyncProfileConfig.GenerationException> {
+                DesyncProfileConfig.refreshBase(dir, null, RecordingGenerator(DesyncGeneratedConfig(error = "no")))
+            }
+            assertEquals("old: true\n", config.readText())
+            assertFalse(File(dir, "subscription.yaml").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun check_reports_the_reason_or_null() {
         assertNull(DesyncProfileConfig.check(DesyncProfileSettings(), RecordingGenerator(DesyncGeneratedConfig(yaml = generated))))
         assertEquals(

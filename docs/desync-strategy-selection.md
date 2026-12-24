@@ -1,0 +1,78 @@
+# Automatic desync strategy selection
+
+How the core decides which strategy a desync route uses. Code: `core/src/main/golang/native/desync`
+(`selector.go`, `probe.go`, `video.go`, `remember.go`), core patch 0064. For the outbound itself see
+`docs/core-patches.md`, 0015-0021 and 0058.
+
+## What was wrong
+
+Up to 1.5.1 a route was a fallback group whose URL test asked for one page of the service. On a filtered
+network it chose strategies that open YouTube but play no video, and open Discord but load nothing.
+Measured on 2026-12-24 and 25 on a wired connection of a Russian provider, on Windows, with addresses pinned:
+
+1. **The size of the ClientHello decides.** The probe sent Go's hello, 1500 bytes with a post-quantum key
+   share, so two TCP segments. `tlsrec-1s` carries that one and not the 300-byte hello of other apps.
+2. **The provider's video cache was never asked.** YouTube plays from the cluster it assigns to the
+   network, here a cache inside the provider's (`rr5---sn-....googlevideo.com`). Every strategy of the old
+   list fails there, while the page, the pictures and `redirector.googlevideo.com` load. The YouTube app
+   sends hellos of 1723 to 1846 bytes to it.
+3. **Transfers freeze by address.** Discord answers and stops after 8 to 16 KB on most Cloudflare
+   addresses, whatever the strategy; a few carry everything.
+
+The desync library is not the cause: 1.5.1, desync 0.2.1 and 0.3.0, and 0.3.0 without patch 0044, 0050 or
+0052 gave the same results for these strategies. This was not measured for `fake` on Android, which
+changed in 0.3.0.
+
+| 8 connections each, small hello | YouTube page | `redirector` | Discord page | CDN | gateway |
+|---|---|---|---|---|---|
+| choice of 1.5.1 (every build above) | 0 | 0 | 0 | 0 | 0 |
+| `tlsrec` 1+s with a cut after the name | 8 | 8 | 8 | 8 | 8 |
+
+| Assigned video server | small hello | large hello |
+|---|---|---|
+| all presets of the library, `tlsrec` with any cut | 0 | 0 |
+| `fake`, only with TTL 3 (the hops to the filter) | passes | 0 |
+| `disorder` with 6 or 7 cuts | 0 | 0 |
+| `disorder` with 8 or more small cuts | passes | passes |
+
+The last recipe, ours as `disorder-sni-pieces`, loses the first byte at the first router; ten small segments
+arrive before it is sent again. It depends on no hop count. It does not carry Discord, which
+`tlsrec-1s-split-64s` does, so each service has its own choice. A cut 20 bytes into the name is not enough
+for the 41-byte names of video servers: the rest stays readable.
+
+## What is checked
+
+A candidate has to pass every probe of the service (`services.go`):
+
+- small answers of every host with both sizes of the hello; the first probe goes first;
+- downloads of a known minimum size. Only 2xx counts, and a transfer that pauses for 2 s is a freeze;
+- YouTube: the assigned video server. `report_mapping?di=no` names the cluster, `encodeCluster` turns it
+  into the host name;
+- Discord: a WebSocket to the gateway up to its greeting (`op` 10), and the addresses of `gateway` and `media`;
+- custom domains: the first four. One that cannot be connected to while others can does not count.
+
+Probes go through the candidate's own outbound, one address at a time, at most six connections at once. An
+address that freezes is avoided. If all addresses of a Discord host freeze, one that carried another Discord
+host is used; any of them serves all. YouTube never borrows: Google's front ends answer
+`generate_204` for the name of a video server and 404 for its video.
+
+The video probe shows that the assigned server accepts connections, not that video data flows: nothing there
+can be downloaded without a signed URL.
+
+## What happens with the result
+
+- Candidates: `AutoCandidates`, then the rest of the catalog the device supports. 30 s at a stretch, then a
+  pause of 10 s, continuing where it stopped. A new choice has to pass a second round.
+- The choice is kept per network, strategy options and probe list in `desync-selection.json` (hashed keys, a
+  time per entry). On return to a network or after a restart it applies at once and is then verified; after 24 h
+  it is only the first to be tried. Android names the network with `NetworkKey`.
+- A route in use is checked every 10 minutes with the screen on, unused ones are not. A failed choice is
+  tried again before anything changes. `ErrFakeBusy` says nothing about a strategy and never counts as a failure.
+- After a search without a result: 1 minute, doubled up to 30.
+- A new config, a stop or another network ends the running generation; its late results are dropped.
+- Nothing passes: a desync-only profile keeps its best candidate and reports the route as partial or not
+  working. It never switches to plain `DIRECT`. On a subscription the route goes the subscription's way, and
+  after losing a strategy there it returns after three passed checks 90 s apart.
+
+Ranking, trial budget, second round, backoff, return and persistence follow SlothClash's `internal/desync`.
+Not taken: a DIRECT baseline and calibration of voice, which has to be chosen by hand.
