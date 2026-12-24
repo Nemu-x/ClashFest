@@ -36,6 +36,8 @@ git -C core/src/foss/golang/clash checkout vX.Y.Z
 sed -i 's#metacubex/mihomo v<old>#metacubex/mihomo vX.Y.Z#' core/src/foss/golang/go.mod core/src/main/golang/go.mod
 
 # 3. sync dependencies for the Android build — go list, NOT tidy
+#    Run it with the patch series applied: patches import packages the bare tag does not, and
+#    their go.sum lines would be missing (`-mod=readonly` then fails the build).
 ( cd core/src/foss/golang && GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -mod=mod -tags foss,with_gvisor,cmfa cfa/native >/dev/null )
 ( cd core/src/main/golang && GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -mod=mod -tags foss,with_gvisor,cmfa ./native/snapshot/... >/dev/null )
 

@@ -149,7 +149,7 @@ internal class ProxySelectionResolver(private val adapter: ProfileAdapter) {
      * `adapter/parser.go`, which are not the same as the wire names [Proxy.Type] is
      * modelled on (`gost-relay` here vs `GostRelay` from `AdapterType.String()`); the
      * short aliases (`ss`, `hy2`, `wg`, …) are ours, for hand-written configs.
-     * In sync with mihomo v1.19.31 — re-check `parser.go` after every core bump.
+     * In sync with mihomo v1.19.36 — re-check `parser.go` after every core bump.
      */
     private fun proxyTypeFromYamlName(raw: String?): Proxy.Type = when (raw?.trim()?.lowercase()) {
         "ss", "shadowsocks" -> Proxy.Type.Shadowsocks
@@ -175,6 +175,7 @@ internal class ProxySelectionResolver(private val adapter: ProfileAdapter) {
         "tailscale" -> Proxy.Type.Tailscale
         "zerotier" -> Proxy.Type.ZeroTier
         "easytier" -> Proxy.Type.EasyTier
+        "naive" -> Proxy.Type.Naive
         "gost-relay" -> Proxy.Type.GostRelay
         "desync" -> Proxy.Type.Desync // core patch 0021
         "direct" -> Proxy.Type.Direct
