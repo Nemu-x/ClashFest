@@ -18,8 +18,11 @@ import (
 
 	"cfa/native/app"
 
-	"github.com/metacubex/mihomo/component/dialer"
 	"cfa/native/config/fetchheaders"
+	"cfa/native/config/replacefile"
+	"cfa/native/snapshot"
+
+	"github.com/metacubex/mihomo/component/dialer"
 
 	clashHttp "github.com/metacubex/mihomo/component/http"
 	"github.com/metacubex/mihomo/component/resource"
@@ -36,7 +39,8 @@ type Status struct {
 
 type providerFetchTask struct {
 	name string
-	url  *U.URL
+	// urls are tried in order: the provider's url, then its fallback-urls.
+	urls []*U.URL
 	path string
 }
 
@@ -245,16 +249,7 @@ func fetch(url *U.URL, file string, timeout time.Duration, includeSubscriptionHe
 
 	_ = os.MkdirAll(P.Dir(file), 0700)
 
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0600)
-	if err != nil {
-		return nil, err
-	}
-
-	defer f.Close()
-
-	_, err = io.Copy(f, reader)
-	if err != nil {
-		_ = os.Remove(file)
+	if err := replacefile.Write(file, reader); err != nil {
 		return nil, err
 	}
 
@@ -396,7 +391,9 @@ func FetchAndValid(
 
 	reportStatus(string(bytes))
 
-	cfg, err := Parse(rawCfg)
+	// Started by the user or the schedule: do not answer with a download that failed a moment ago.
+	app.GeoDownloader.Forget()
+	cfg, err := parseReportingGeo(rawCfg, reportStatus)
 	if err != nil {
 		return err
 	}
@@ -431,7 +428,7 @@ func FetchProvidersAndValid(
 
 	reportStatus(string(bytes))
 
-	cfg, err := Parse(rawCfg)
+	cfg, err := parseReportingGeo(rawCfg, reportStatus)
 	if err != nil {
 		return err
 	}
@@ -486,14 +483,14 @@ func fetchProviders(rawCfg *config.RawConfig, force bool, reportStatus func(stri
 			}
 		}
 
-		url, err := U.Parse(us)
-		if err != nil {
+		urls := replacefile.ProviderURLs(us, provider["fallback-urls"])
+		if len(urls) == 0 {
 			return
 		}
 
 		providerFetchTasks = append(providerFetchTasks, providerFetchTask{
 			name: name,
-			url:  url,
+			urls: urls,
 			path: ps,
 		})
 	})
@@ -529,7 +526,15 @@ func fetchProviders(rawCfg *config.RawConfig, force bool, reportStatus func(stri
 			// fetch persists them, see writeFetchHeaders).
 			// Device-identifying subscription headers are scoped to the subscription
 			// origin. Providers may be controlled by unrelated third parties.
-			_, _ = fetch(t.url, t.path, providerFetchTimeout, false, route{})
+			// With every address dead the cached file, if any, is still there: fetch only
+			// replaces it with a complete download.
+			for _, u := range t.urls {
+				_, err := fetch(u, t.path, providerFetchTimeout, false, route{})
+				if err == nil {
+					break
+				}
+				log.Warnln("[Provider] %s: %s did not answer", t.name, u.Host)
+			}
 
 			current := atomic.AddInt32(&done, 1)
 			bytes, _ := json.Marshal(&Status{
@@ -544,4 +549,39 @@ func fetchProviders(rawCfg *config.RawConfig, force bool, reportStatus func(stri
 	wg.Wait()
 
 	return nil
+}
+
+// parseReportingGeo is the "Verifying" parse of a config that is not applied. The parse downloads the
+// geodata databases the rules need and the device does not have (geofetch); that can take a while, so
+// it is reported as a step of its own.
+func parseReportingGeo(rawCfg *config.RawConfig, reportStatus func(string)) (*config.Config, error) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				s := app.GeoDownloader.Status()
+				if s == nil {
+					continue
+				}
+				status := Status{Action: "FetchGeoData", Args: []string{s.Asset}, Progress: -1, MaxProgress: -1}
+				if s.Total > 0 {
+					status.Progress, status.MaxProgress = int(s.Received>>10), int(s.Total>>10)
+				}
+				bytes, _ := json.Marshal(&status)
+				reportStatus(string(bytes))
+			}
+		}
+	}()
+	// the last report must not come after the fetch completed
+	defer func() { close(done); wg.Wait() }()
+
+	return snapshot.ParseUnapplied(rawCfg)
 }

@@ -25,6 +25,7 @@ import com.github.kr328.clash.service.store.ServiceStore
 import com.github.kr328.clash.util.TunnelModeApplier
 import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.withClash
+import com.github.kr328.clash.util.withGeoDownloadProgress
 import com.github.kr328.clash.util.withProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -397,6 +398,7 @@ internal class MainDashboard(private val activity: MainActivity) {
                     return
                 }
             }
+            launch { activity.withGeoDownloadProgress { awaitProfileLoadOrStop(loadEpochSnapshot) } }
             launch {
                 val d = design
                 try {
@@ -436,6 +438,17 @@ internal class MainDashboard(private val activity: MainActivity) {
                     activity.startActivity(LogsActivity::class.intent)
                 }
             }
+        }
+    }
+
+    /** Returns once the started service has loaded the profile, or has stopped without it. */
+    private suspend fun awaitProfileLoadOrStop(loadEpochSnapshot: Int) {
+        var started = false
+        while (runtime.profileLoadEpoch.get() <= loadEpochSnapshot) {
+            val running = Remote.broadcasts.clashRunning
+            if (started && !running) return
+            started = started || running
+            delay(250L)
         }
     }
 

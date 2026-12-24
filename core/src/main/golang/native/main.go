@@ -44,6 +44,9 @@ func coreInit(home, versionName, gitVersion, coreTag C.c_string, sdkVersion C.in
 //export reset
 func reset() {
 	defer guard("reset")()
+	// A profile that still waits for a geodata download is not going to run.
+	app.GeoDownloader.Cancel()
+	app.GeoDownloader.Forget()
 	// Abort in-flight health checks on the outgoing config first: their url-test dials to dead nodes
 	// otherwise keep the tunnel (and, on teardown, the Android VpnService / system VPN key) alive for
 	// their full timeout — 10-30s after the tunnel is already logically down. See CancelHealthChecks.

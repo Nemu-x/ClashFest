@@ -18,6 +18,7 @@ import com.github.kr328.clash.design.MainDesign
 import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.dialog.AppBottomSheetDialog
 import com.github.kr328.clash.design.ui.ToastDuration
+import com.github.kr328.clash.design.util.errorText
 import com.github.kr328.clash.design.util.advancedToolsShown
 import com.github.kr328.clash.design.util.isTelevision
 import com.github.kr328.clash.design.util.layoutInflater
@@ -324,7 +325,7 @@ internal class MainProfileActions(private val activity: MainActivity) {
 
     private suspend fun showImportCommitFailureDialog(uuid: UUID, e: Throwable) {
         withContext(Dispatchers.Main) {
-            val raw = e.message?.trim().orEmpty().ifBlank { e.javaClass.simpleName }
+            val raw = activity.errorText(e.message?.trim().orEmpty().ifBlank { e.javaClass.simpleName })
             val msg = if (raw.length > 6000) raw.take(6000) + "…" else raw
             MaterialAlertDialogBuilder(themedContext)
                 .setTitle(activity.getString(R.string.import_failed_title))

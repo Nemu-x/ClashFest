@@ -181,6 +181,16 @@ Stale references come from a subscription update that renamed/removed nodes stil
 referenced by a composed group. On unrecoverable load with no previously-loaded
 profile, surfaces as `LoadException(message)`.
 
+### 5a-geo. Geodata database missing (no recovery, no retry)
+
+| Pattern | Meaning | Shown as |
+|---|---|---|
+| `geodata unavailable: <database>: <reason>` | A GEOIP / GEOSITE / IP-ASN rule or DNS policy needs a database that is not on the device, and every mirror failed (`cfa/native/geofetch`) | `format_geodata_unavailable` |
+| `... geodata download cancelled` | The user stopped the download | `geodata_download_cancelled` |
+
+The profile is not at fault (`GeoDataErrors.isUnavailable`): nothing is repaired or rolled back, because that would
+drop the user's geo rules silently. The user retries, picks another source or imports the file (Geo Data Source).
+
 ### 5b. Provider init at activation — **non-fatal, logged only**
 
 `loadProvider` logs but does **not** abort:

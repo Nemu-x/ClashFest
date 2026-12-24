@@ -7,7 +7,7 @@ package com.github.kr328.clash.service.util
  * ProfileProcessor.
  */
 enum class MergeEngineVerdict {
-    /** Merged config is engine-valid. */
+    /** Merged config is engine-valid, or only lacks a geodata database that could not be downloaded. */
     Ok,
 
     /** Fetched config was valid, but the merge produced an invalid config — our bug. */
@@ -42,7 +42,12 @@ enum class MergeEngineVerdict {
          */
         fun gate(fetched: String, composed: String, validate: (String) -> String?): Gate {
             val composedError = validate(composed)
-            val verdict = if (composedError == null) Ok else classify(validate(fetched), composedError)
+            // Without a database for its rules the config is still fine. Dropping the user's layer over
+            // that would change the routing silently; the load reports it instead.
+            val verdict = when {
+                composedError == null || GeoDataErrors.isUnavailable(composedError) -> Ok
+                else -> classify(validate(fetched), composedError)
+            }
             return Gate(verdict, if (verdict.appliesMergedConfig()) composed else fetched, composedError)
         }
     }

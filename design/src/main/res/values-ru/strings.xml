@@ -485,6 +485,9 @@
     <string name="format_fetching_configuration">Загрузка настроек из \'%s\'</string>
     <string name="format_fetching_provider">Загрузка провайдера из \'%s\'</string>
     <string name="initializing">Инициализация</string>
+    <string name="format_downloading_geodata">Загрузка базы %s…</string>
+    <string name="geodata_download_cancelled">Загрузка геобазы отменена. Она нужна правилам этого профиля.</string>
+    <string name="format_geodata_unavailable">Правилам этого профиля нужна геобаза, но скачать её не удалось (%s). Проверьте соединение, выберите другой источник в разделе «Источник геоданных» или импортируйте файл там же.</string>
     <string name="verifying">Проверка</string>
 
     <string name="new_profile">Новый профиль</string>

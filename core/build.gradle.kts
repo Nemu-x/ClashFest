@@ -206,6 +206,7 @@ val goTestNativeSnapshot by tasks.registering(Exec::class) {
         "go", "test", "-tags", "foss,with_gvisor,cmfa",
         "./native/snapshot/...", "./native/useragent/...", "./native/reality/...",
         "./native/features/...", "./native/desync/...",
+        "./native/geofetch/...", "./native/config/replacefile/...",
         // Tests shipped inside the patch series run against the patched tree, so a
         // patch that applied but no longer does what it claims fails here. (Packages
         // only: anything after a flag that follows the package list goes to the test
@@ -263,6 +264,8 @@ val goTestNativeSnapshot by tasks.registering(Exec::class) {
     inputs.dir("src/main/golang/native/reality")
     inputs.dir("src/main/golang/native/features")
     inputs.dir("src/main/golang/native/desync")
+    inputs.dir("src/main/golang/native/geofetch")
+    inputs.dir("src/main/golang/native/config/replacefile")
     // Re-run against a bumped core too: the test exercises mihomo itself
     // (module `cfa`, `replace mihomo => ../../foss/golang/clash`).
     inputs.property("mihomoCommit", mihomoHead)

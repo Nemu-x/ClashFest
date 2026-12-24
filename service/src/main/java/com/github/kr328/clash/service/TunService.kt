@@ -9,6 +9,7 @@ import android.os.Build
 import com.github.kr328.clash.common.compat.pendingIntentFlags
 import com.github.kr328.clash.common.constants.Components
 import com.github.kr328.clash.common.log.Log
+import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.service.clash.clashRuntime
 import com.github.kr328.clash.service.clash.module.*
 import com.github.kr328.clash.service.model.AccessControlMode
@@ -54,6 +55,8 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
             while (isActive) {
                 val quit = select<Boolean> {
                     close.onEvent {
+                        // A load that waits for a geodata database would hold up the stop.
+                        Clash.cancelGeoDownload()
                         Log.i("TunService close requested by CloseModule")
                         true
                     }
@@ -134,6 +137,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
 
         sendClashStopped(reason)
 
+        Clash.cancelGeoDownload()
         cancelAndJoinBlocking()
 
         Log.i("TunService destroyed: ${reason ?: "successfully"}")

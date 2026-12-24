@@ -628,6 +628,9 @@ Presets only change <b>where</b> files are downloaded from (CDN / host). It is s
     <string name="format_fetching_configuration">Fetching configuration from \'%s\'</string>
     <string name="format_fetching_provider">Fetching provider \'%s\'</string>
     <string name="initializing">Initializing</string>
+    <string name="format_downloading_geodata">Downloading the %s database…</string>
+    <string name="geodata_download_cancelled">The download of the geo database was cancelled. This profile needs it for its rules.</string>
+    <string name="format_geodata_unavailable">This profile has rules that need a geo database, and it could not be downloaded (%s). Check the connection, choose another source in Geo Data Source, or import the file there.</string>
     <string name="verifying">Verifying</string>
 
     <string name="new_profile">New Profile</string>

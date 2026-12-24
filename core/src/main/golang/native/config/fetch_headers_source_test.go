@@ -12,7 +12,7 @@ func TestProviderFetchDoesNotReceiveSubscriptionHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(source)
-	if !strings.Contains(text, "fetch(t.url, t.path, providerFetchTimeout, false, ") {
+	if !strings.Contains(text, "fetch(u, t.path, providerFetchTimeout, false, ") {
 		t.Fatal("provider fetch must explicitly exclude subscription headers")
 	}
 	if !strings.Contains(text, "fetch(parsed, configPath, subscriptionFetchTimeout, true, ") {

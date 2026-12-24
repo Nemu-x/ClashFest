@@ -32,12 +32,13 @@ suspend fun Context.commitProfileWithProgress(uuid: UUID) {
             text = ctx.getString(R.string.initializing)
         }
         coroutineScope {
+            val cancelGeoDownload: () -> Unit = { launch { withClash { cancelGeoDownload() } } }
             ImportRetry.withTransientRetry {
                 withProfile {
                     commit(uuid) { status ->
                         launch {
                             configure {
-                                applyFetchStatus(ctx, status)
+                                applyFetchStatus(ctx, status, cancelGeoDownload)
                             }
                         }
                     }
@@ -70,12 +71,13 @@ suspend fun Context.updateProfileWithProgress(uuid: UUID) {
             text = ctx.getString(R.string.initializing)
         }
         coroutineScope {
+            val cancelGeoDownload: () -> Unit = { launch { withClash { cancelGeoDownload() } } }
             ImportRetry.withTransientRetry {
                 withProfile {
                     update(uuid) { status ->
                         launch {
                             configure {
-                                applyFetchStatus(ctx, status)
+                                applyFetchStatus(ctx, status, cancelGeoDownload)
                             }
                         }
                     }

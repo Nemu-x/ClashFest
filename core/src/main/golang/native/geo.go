@@ -4,6 +4,8 @@ package main
 import "C"
 
 import (
+	"cfa/native/app"
+
 	"github.com/metacubex/mihomo/component/updater"
 )
 
@@ -14,8 +16,29 @@ import (
 //export updateGeoDatabases
 func updateGeoDatabases() *C.char {
 	defer guard("updateGeoDatabases")()
+	// Asked for by the user: do not answer with a failure from a moment ago.
+	app.GeoDownloader.Forget()
 	if err := updater.UpdateGeoDatabases(); err != nil {
 		return marshalString(err.Error())
 	}
 	return marshalString("")
+}
+
+// queryGeoDownload is the geodata download in progress as JSON (geofetch.Status),
+// or an empty string when there is none.
+//
+//export queryGeoDownload
+func queryGeoDownload() *C.char {
+	defer guard("queryGeoDownload")()
+	status := app.GeoDownloader.Status()
+	if status == nil {
+		return marshalString("")
+	}
+	return marshalJson(status)
+}
+
+//export cancelGeoDownload
+func cancelGeoDownload() {
+	defer guard("cancelGeoDownload")()
+	app.GeoDownloader.Cancel()
 }

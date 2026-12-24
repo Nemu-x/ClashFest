@@ -10,13 +10,16 @@ publishes ours, so F-Droid and GitHub installs share one signing key. The recipe
 
 ## What a store build changes
 
-Two Gradle properties switch the GitHub-specific behaviour off; both default to the normal
+One Gradle property switches the GitHub-specific behaviour off; it defaults to the normal
 release behaviour, so CI and local builds are unaffected:
 
 | Property | Effect |
 |---|---|
 | `clashfest.selfUpdate=false` | No GitHub release check, no APK download. `BuildConfig.SELF_UPDATE` hides the About button and the header badge; the release manifest overlay `app/src/fdroid/AndroidManifest.xml` removes `REQUEST_INSTALL_PACKAGES` and the update receivers/activity. |
-| `clashfest.bundleGeo=false` | The `downloadGeoFiles` task is skipped and nothing is bundled under `assets/`; mihomo fetches GeoIP / GeoSite / ASN from the trusted mirrors on first use. The bundled `GeoLite2-ASN.mmdb` carries MaxMind's non-free licence, which F-Droid would flag. |
+
+No build of ClashFest after 1.5.1 carries geodata: the core downloads GeoIP / GeoSite / ASN from the trusted
+mirrors when a profile first needs them. Recipes of earlier versions pass `clashfest.bundleGeo=false`, which kept the
+databases out (`GeoLite2-ASN.mmdb` has a non-free licence); later versions ignore the property.
 
 Everything else is handled in the recipe:
 

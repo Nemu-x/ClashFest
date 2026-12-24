@@ -250,6 +250,9 @@
     <string name="format_fetching_configuration">正在从 %s 下载配置文件</string>
     <string name="format_fetching_provider">正在下载外部资源 %s</string>
     <string name="initializing">正在初始化</string>
+    <string name="format_downloading_geodata">正在下载 %s 数据库…</string>
+    <string name="geodata_download_cancelled">地理数据库下载已取消。此配置的规则需要该数据库。</string>
+    <string name="format_geodata_unavailable">此配置的规则需要地理数据库，但下载失败（%s）。请检查网络连接，在“地理数据下载”中选择其他来源，或在该处导入文件。</string>
     <string name="verifying">正在校验</string>
     <string name="force_enable">强制启用</string>
     <string name="document">文档</string>

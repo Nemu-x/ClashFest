@@ -5,11 +5,14 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
+import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.design.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
 
 enum class GeoDatabaseImportKind {
     GeoIp,
@@ -52,13 +55,12 @@ suspend fun Context.importGeoDatabaseFromUri(
                 GeoDatabaseImportKind.AsnMmdb -> "ASN$ext"
             }
 
-            withContext(Dispatchers.IO) {
-                val outputFile = File(clashDir, outputFileName)
-                contentResolver.openInputStream(uri).use { ins ->
-                    FileOutputStream(outputFile).use { outs ->
-                        ins?.copyTo(outs)
-                    }
-                }
+            val imported = withContext(Dispatchers.IO) {
+                replaceFile(File(clashDir, outputFileName)) { contentResolver.openInputStream(uri) }
+            }
+            if (!imported) {
+                Toast.makeText(this, R.string.geofile_import_failed, Toast.LENGTH_LONG).show()
+                return GeoDatabaseImportResult.Failed
             }
             Toast.makeText(
                 this,
@@ -70,6 +72,27 @@ suspend fun Context.importGeoDatabaseFromUri(
     }
     Toast.makeText(this, R.string.geofile_import_failed, Toast.LENGTH_LONG).show()
     return GeoDatabaseImportResult.Failed
+}
+
+/**
+ * Replaces [target] with what [open] returns in one step: a copy that fails half way leaves the
+ * database that is there. False when nothing was read.
+ */
+internal fun replaceFile(target: File, open: () -> InputStream?): Boolean {
+    val part = File(target.path + ".part")
+    return try {
+        val copied = open()?.use { input ->
+            FileOutputStream(part).use { output ->
+                input.copyTo(output).also { output.fd.sync() }
+            }
+        } ?: 0L
+        copied > 0L && part.renameTo(target)
+    } catch (e: IOException) {
+        Log.w("Import of ${target.name} failed", e)
+        false
+    } finally {
+        part.delete()
+    }
 }
 
 fun geoDatabaseImportAcceptedExtensionsLabel(): String =

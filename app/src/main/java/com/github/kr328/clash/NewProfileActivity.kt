@@ -17,6 +17,7 @@ import com.github.kr328.clash.design.NewProfileDesign
 import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.model.ProfileProvider
 import com.github.kr328.clash.design.ui.ToastDuration
+import com.github.kr328.clash.design.util.errorText
 import com.github.kr328.clash.design.util.isTelevision
 import com.github.kr328.clash.design.util.showExceptionToast
 import com.github.kr328.clash.remote.FilesClient
@@ -275,7 +276,7 @@ class NewProfileActivity : BaseActivity<NewProfileDesign>() {
     /** Commit failed after QR scan: show error in a dialog first; Properties only if user chooses. */
     private suspend fun showImportCommitFailureDialog(uuid: UUID, e: Throwable) {
         withContext(Dispatchers.Main) {
-            val raw = e.message?.trim().orEmpty().ifBlank { e.javaClass.simpleName }
+            val raw = errorText(e.message?.trim().orEmpty().ifBlank { e.javaClass.simpleName })
             val msg = if (raw.length > 6000) raw.take(6000) + "…" else raw
             MaterialAlertDialogBuilder(self)
                 .setTitle(getString(R.string.import_failed_title))
