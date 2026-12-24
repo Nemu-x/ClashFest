@@ -1158,6 +1158,40 @@ The server has to run the current xdns too (checked with Xray 26.10.29, 26.11.9,
 structured form is unchanged; the wire code of 0042 is removed. Tests: `transport/finalmask/xdns`,
 `transport/finalmask/option`, `adapter`, `config`. Delete with 0041.
 
+### 0061 TUN: a limit for UDP sessions
+
+Every UDP source behind the TUN held a socket and goroutines until its idle timeout, so an app with
+thousands of sources could use up the descriptors of the process. `tun.udp-session-limit` bounds the
+sessions with a TUN inbound; absent or 0 means 4096, a negative value is a config error. A session
+holds its slot from before the dial until dial and Close have returned. At the limit the least
+recently used session is closed; a new one waits up to 5 s for a slot. A Close that hangs keeps its
+slot, for up to a quarter of all slots. A change applies without recreating the device, also through
+`PATCH /configs`. Other inbounds are not limited, and a dial the limiter gave up is not listed as a
+failed connection (0053).
+
+The limit covers the TUN the app creates. For a profile without the key the app sets a quarter of
+its descriptor limit, at most 4096.
+
+Origin: Citrus 3fb3bcd2, ad483162, eb7f5443 (getmikan/Citrus #232, #236). Tests: `tunnel`,
+`component/nat`, `config`, `hub/executor`, `hub/route`, `listener/config`.
+
+### 0062 Providers: no secrets to other hosts, no bad content over a good copy
+
+Of the headers a provider configures, a fallback address or redirect target on another host gets
+`User-Agent`, `Accept` and `Accept-Language` only. A redirect to another origin, https to http
+included, also drops `Referer` and the origin-only headers (0055). Download errors name scheme and
+host, not the path and token.
+
+An answer counts once it has been parsed. An empty one, a web page, one over `size-limit` or one in
+another format is a failure: the next of `fallback-urls` (0051) is tried and the cached copy stays.
+Rule providers refuse YAML without `payload`, pages, JSON or YAML as text rules, and lists without
+one valid line; an empty `payload:` and a list of comments stay valid. A parser panic is an error,
+and a cached page from an earlier version is downloaded again. Not detected: a body cut without a
+length whose rest is valid, and plain text such as "Forbidden" in a text rule set.
+
+Origin: own code, with Citrus c13727e8, 60ff8ba9, 7f316f1c and SlothClash core patch 0053. Tests:
+`component/resource`, `component/http`, `rules/provider`, `adapter/provider`.
+
 
 ### Looked at and left out (2026-12-24)
 

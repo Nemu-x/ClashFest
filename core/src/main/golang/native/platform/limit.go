@@ -26,6 +26,21 @@ func init() {
 	maxFdCount = maxFdCount / 4 * 3
 }
 
+// UDPSessionLimit is tun.udp-session-limit for a profile without one: a quarter
+// of the descriptors this process may have, at most max. Each UDP session holds
+// a socket, and ShouldBlockConnection refuses new ones at three quarters. The
+// limit is read here and not in init: Go raises the soft limit at start.
+func UDPSessionLimit(max int) int {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		limit.Cur = 1024
+	}
+	if quarter := uint64(limit.Cur) / 4; quarter < uint64(max) {
+		return int(quarter)
+	}
+	return max
+}
+
 func ShouldBlockConnection() bool {
 	fd, err := syscall.Dup(nullFd)
 	if err != nil {

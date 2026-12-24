@@ -42,6 +42,8 @@ type providerFetchTask struct {
 	// urls are tried in order: the provider's url, then its fallback-urls.
 	urls []*U.URL
 	path string
+	// check refuses a download the engine could not load.
+	check func(file string) error
 }
 
 // route describes how a download should reach the server.
@@ -229,7 +231,7 @@ const (
 // and on error) — the subscription fetch persists them via [writeFetchHeaders]
 // so the Kotlin side can read subscription-userinfo / X-Brand-* / naming
 // headers without issuing a second GET of its own.
-func fetch(url *U.URL, file string, timeout time.Duration, includeSubscriptionHeaders bool, r route) (map[string][]string, error) {
+func fetch(url *U.URL, file string, timeout time.Duration, includeSubscriptionHeaders bool, r route, check func(file string) error) (map[string][]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -254,7 +256,7 @@ func fetch(url *U.URL, file string, timeout time.Duration, includeSubscriptionHe
 
 	_ = os.MkdirAll(P.Dir(file), 0700)
 
-	if err := replacefile.Write(file, reader); err != nil {
+	if err := replacefile.WriteChecked(file, reader, check); err != nil {
 		return nil, err
 	}
 
@@ -336,7 +338,7 @@ func FetchAndValid(
 
 		reportStatus(string(bytes))
 
-		header, err := fetch(parsed, configPath, subscriptionFetchTimeout, true, route{viaProxy: viaProxy, fallback: true})
+		header, err := fetch(parsed, configPath, subscriptionFetchTimeout, true, route{viaProxy: viaProxy, fallback: true}, nil)
 		if err != nil {
 			// Keep the refusal's headers: a panel answers "expired plan" / "device limit reached"
 			// in the headers of the response it refuses with, and without them the Kotlin side can
@@ -497,6 +499,9 @@ func fetchProviders(rawCfg *config.RawConfig, force bool, reportStatus func(stri
 			name: name,
 			urls: urls,
 			path: ps,
+			check: func(file string) error {
+				return checkProvider(name, prefix, provider, file)
+			},
 		})
 	})
 
@@ -534,11 +539,11 @@ func fetchProviders(rawCfg *config.RawConfig, force bool, reportStatus func(stri
 			// With every address dead the cached file, if any, is still there: fetch only
 			// replaces it with a complete download.
 			for _, u := range t.urls {
-				_, err := fetch(u, t.path, providerFetchTimeout, false, route{})
+				_, err := fetch(u, t.path, providerFetchTimeout, false, route{}, t.check)
 				if err == nil {
 					break
 				}
-				log.Warnln("[Provider] %s: %s did not answer", t.name, u.Host)
+				log.Warnln("[Provider] %s: %s failed: %s", t.name, u.Host, resource.RedactURLs(err))
 			}
 
 			current := atomic.AddInt32(&done, 1)

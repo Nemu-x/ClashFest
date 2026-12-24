@@ -1,0 +1,1230 @@
+ClashFest core patch 0062: provider downloads are checked and stay private.
+
+A provider download may neither replace a working copy with something that is
+no provider content, nor tell another host what belongs to the provider's own.
+
+- the answer is parsed before it counts: a web page, an empty answer, one over
+  size-limit or of another format fails that address, the next fallback-urls
+  address is tried, and the cached copy stays;
+- a fallback address and the target of a redirect to another host get no
+  configured header but User-Agent, Accept and Accept-Language, and no Referer;
+- every download error is cut to scheme and host in component/http;
+- a parser panic is a failed update; the fetcher's hash is read under its lock.
+
+Error redaction adapted from SlothClash core patch 0053, the parser guard and
+the lock from Citrus 60ff8ba9 and 7f316f1c (getmikan).
+
+diff --git a/adapter/provider/content_test.go b/adapter/provider/content_test.go
+new file mode 100644
+index 00000000..55e38f46
+--- /dev/null
++++ b/adapter/provider/content_test.go
+@@ -0,0 +1,64 @@
++package provider
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// ClashFest core patch 0062: an answer without proxies fails the update; the
++// proxies and the file stay, or the next address has them.
++func TestBadSubscriptionKeepsTheProxies(t *testing.T) {
++	const cached = "proxies:\n  - {name: cached, type: socks5, server: 127.0.0.1, port: 1080}\n"
++	const fresh = "proxies:\n  - {name: fresh, type: socks5, server: 127.0.0.1, port: 1080}\n"
++	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(fresh)) }))
++	defer backup.Close()
++	for name, answer := range map[string]string{
++		"page":           "<!DOCTYPE html>\n<html><body>blocked</body></html>\n",
++		"captive portal": "<script>location='http://portal/'</script>",
++		"empty":          "",
++		"json":           `{"code":403,"message":"limit"}`,
++		"text":           "Access denied",
++		"no proxies":     "proxies: []\n",
++		"rules":          "payload:\n  - example.com\n",
++		"cut":            fresh[:len(fresh)-20],
++		"cut in a node":  fresh + "  - {name: second, type: socks5, server: 127.0.0.1}\n",
++	} {
++		for _, fallback := range []bool{false, true} {
++			t.Run(name, func(t *testing.T) {
++				setTempHome(t)
++				main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(answer)) }))
++				defer main.Close()
++				path := filepath.Join(C.Path.HomeDir(), "sub.yaml")
++				require.NoError(t, os.WriteFile(path, []byte(cached), 0o600))
++				mapping := map[string]any{"type": "http", "url": main.URL, "path": path}
++				if fallback {
++					mapping["fallback-urls"] = []any{backup.URL}
++				}
++				p, err := ParseProxyProvider("sub", mapping, nil)
++				require.NoError(t, err)
++				defer p.(*ProxySetProvider).Close()
++				require.NoError(t, p.Initial())
++				want, wantFile := "cached", cached
++				if fallback {
++					want, wantFile = "fresh", fresh
++					require.NoError(t, p.Update())
++				} else {
++					assert.Error(t, p.Update())
++				}
++				require.Len(t, p.Proxies(), 1)
++				assert.Equal(t, want, p.Proxies()[0].Name())
++				file, err := os.ReadFile(path)
++				require.NoError(t, err)
++				assert.Equal(t, wantFile, string(file))
++			})
++		}
++	}
++}
+diff --git a/component/http/http.go b/component/http/http.go
+index 3a7f4cbf..58d568cd 100644
+--- a/component/http/http.go
++++ b/component/http/http.go
+@@ -31,6 +31,11 @@ func SetUA(UA string) {
+ }
+ 
+ func HttpRequest(ctx context.Context, url, method string, header map[string][]string, body io.Reader, options ...Option) (*http.Response, error) {
++	resp, err := httpRequest(ctx, url, method, header, body, options...)
++	return resp, RedactURLs(err) // ClashFest core patch 0062
++}
++
++func httpRequest(ctx context.Context, url, method string, header map[string][]string, body io.Reader, options ...Option) (*http.Response, error) {
+ 	opt := option{}
+ 	for _, o := range options {
+ 		o(&opt)
+@@ -100,16 +105,18 @@ type option struct {
+ 	originOnly   []string // ClashFest core patch 0055
+ }
+ 
+-// checkRedirect is nil, net/http's own policy, without WithOriginOnlyHeaders.
++// checkRedirect is net/http's own policy, less what another host is not to
++// learn: the origin-only headers, and the address the redirect came from, which
++// net/http puts into Referer and which may hold a token (core patch 0062).
+ func (o *option) checkRedirect() func(req *http.Request, via []*http.Request) error {
+-	if len(o.originOnly) == 0 {
+-		return nil
+-	}
+ 	return func(req *http.Request, via []*http.Request) error {
+ 		if len(via) >= 10 { // net/http's default limit
+ 			return errors.New("stopped after 10 redirects")
+ 		}
+-		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
++		if !sameOrigin(req.URL, via[len(via)-1].URL) {
++			req.Header.Del("Referer")
++		}
++		if !sameOrigin(req.URL, via[0].URL) {
+ 			for _, name := range o.originOnly {
+ 				req.Header.Del(name)
+ 			}
+@@ -118,6 +125,12 @@ func (o *option) checkRedirect() func(req *http.Request, via []*http.Request) er
+ 	}
+ }
+ 
++// sameOrigin reports whether to is the host of from; plain http after https
++// counts as another one.
++func sameOrigin(to, from *URL.URL) bool {
++	return strings.EqualFold(to.Host, from.Host) && (to.Scheme == from.Scheme || to.Scheme == "https")
++}
++
+ func WithSpecialProxy(name string) Option {
+ 	return func(opt *option) {
+ 		opt.specialProxy = name
+diff --git a/component/http/http_redirect_test.go b/component/http/http_redirect_test.go
+index 809d7ef7..2f5825ad 100644
+--- a/component/http/http_redirect_test.go
++++ b/component/http/http_redirect_test.go
+@@ -53,6 +53,10 @@ func TestOriginOnlyHeadersStayWithTheOrigin(t *testing.T) {
+ 		require.Equal(t, "id", seen[hop].Get(device), hop)
+ 	}
+ 
++	// nor the address it was sent from (core patch 0062)
++	require.Empty(t, seen["other/hop"].Get("Referer"))
++	require.Equal(t, other.URL+"/hop", seen["other/end"].Get("Referer"), "within a host it stays")
++
+ 	require.NoError(t, get("/home", WithOriginOnlyHeaders(policy)))
+ 	require.Equal(t, "modern", seen["origin/end"].Get(policy))
+ 	require.Error(t, get("/loop", WithOriginOnlyHeaders(policy)))
+diff --git a/component/http/redact.go b/component/http/redact.go
+new file mode 100644
+index 00000000..7ce362a2
+--- /dev/null
++++ b/component/http/redact.go
+@@ -0,0 +1,86 @@
++package http
++
++// ClashFest core patch 0062: errors of a download without the secrets of its
++// address. From Citrus c13727e8 (getmikan) by way of our 0051; the handling of
++// addresses with spaces and quotes and the place, in HttpRequest itself so that
++// every download has it, are from SlothClash core patch 0053.
++
++import (
++	"errors"
++	URL "net/url"
++	"regexp"
++	"strings"
++)
++
++// Origin is the scheme and host of an address. Subscription tokens live in the
++// user info, the query and as often in the path, so a log gets no more.
++func Origin(raw string) string {
++	u, err := URL.Parse(raw)
++	if err != nil || u.Host == "" {
++		return "<invalid url>"
++	}
++	return strings.ToLower(u.Scheme + "://" + u.Host)
++}
++
++var urlInText = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"']*[^\s"';,]`)
++
++// redactedError is an error whose text has every address cut to its origin.
++type redactedError struct {
++	text string
++	err  error
++}
++
++func (e *redactedError) Error() string { return e.text }
++func (e *redactedError) Unwrap() error { return e.err }
++
++// RedactURLs keeps the secrets of a download address out of the text of err,
++// which ends up in the log, in API answers and in the messages of the app. A
++// failed request quotes its whole address, or the one a redirect led to.
++func RedactURLs(err error) error {
++	if err == nil {
++		return nil
++	}
++	text := err.Error()
++	redacted := text
++	var urlErr *URL.Error
++	if errors.As(err, &urlErr) {
++		// an address that does not parse may hold spaces and quotes: the part
++		// of the request error is replaced as a whole
++		clean := *urlErr
++		clean.URL = redactURL(urlErr.URL)
++		if clean.Err != nil {
++			clean.Err = errors.New(redactText(clean.Err.Error()))
++		}
++		redacted = strings.Replace(redacted, urlErr.Error(), clean.Error(), 1)
++	}
++	redacted = redactText(redacted)
++	if redacted == text {
++		return err
++	}
++	return &redactedError{text: redacted, err: withoutAddress(err)}
++}
++
++func redactText(text string) string {
++	return urlInText.ReplaceAllStringFunc(text, redactURL)
++}
++
++func redactURL(raw string) string {
++	if i := strings.Index(raw, "://"); i > 0 && raw[i+3:] != "" && !strings.ContainsAny(raw[i+3:], "/?#@ \"") {
++		return raw // nothing but the host
++	}
++	origin := Origin(raw)
++	if origin == "<invalid url>" {
++		return origin
++	}
++	return origin + "/***"
++}
++
++// withoutAddress skips the request error, whose fields hold the address, but
++// keeps what it wraps for errors.Is and errors.As.
++func withoutAddress(err error) error {
++	var urlErr *URL.Error
++	if errors.As(err, &urlErr) {
++		return urlErr.Err
++	}
++	return err
++}
+diff --git a/component/http/redact_test.go b/component/http/redact_test.go
+new file mode 100644
+index 00000000..e7494928
+--- /dev/null
++++ b/component/http/redact_test.go
+@@ -0,0 +1,99 @@
++package http
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	URL "net/url"
++	"strings"
++	"testing"
++)
++
++// From SlothClash core patch 0053, with our mark for what was cut.
++func TestRedactURLs(t *testing.T) {
++	for in, want := range map[string]string{
++		`Get "https://a.example/s/tok?x=1": EOF`:   `Get "https://a.example/***": EOF`,
++		`Get "https://u:p@A.example:8443": EOF`:    `Get "https://a.example:8443/***": EOF`,
++		`no answer: http://a.example/s; ws://b/?t`: `no answer: http://a.example/***; ws://b/***`,
++		`502 Bad Gateway`:                          `502 Bad Gateway`,
++	} {
++		if got := RedactURLs(errors.New(in)).Error(); got != want {
++			t.Errorf("%s: got %s, want %s", in, got, want)
++		}
++	}
++	if RedactURLs(nil) != nil {
++		t.Error("nil must stay nil")
++	}
++	cause := fmt.Errorf("download: %w", &URL.Error{Op: "Get", URL: `https://a.example/a "tok" b`, Err: io.EOF})
++	got := RedactURLs(cause)
++	if got.Error() != `download: Get "https://a.example/***": EOF` || !errors.Is(got, io.EOF) {
++		t.Errorf("got %v", got)
++	}
++}
++
++func TestHttpRequestErrorHidesTheAddress(t *testing.T) {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	host := ln.Addr().String()
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			line := make([]byte, 1024)
++			n, _ := c.Read(line)
++			switch {
++			case strings.Contains(string(line[:n]), "/redirect/"):
++				fmt.Fprintf(c, "HTTP/1.1 302 Found\r\nLocation: http://%s/gone/secret-c?t=secret-d\r\nContent-Length: 0\r\n\r\n", host)
++			case strings.Contains(string(line[:n]), "/location/"):
++				fmt.Fprint(c, "HTTP/1.1 302 Found\r\nLocation: http://b.example:port/secret-c?t=secret-d\r\nContent-Length: 0\r\n\r\n")
++			}
++			_ = c.Close()
++		}
++	}()
++	for _, url := range []string{
++		"http://user:secret-a@" + host + "/gone/secret-b?token=secret-c",
++		"http://" + host + "/redirect/secret-a?token=secret-b",
++		"http://" + host + "/location/secret-a?token=secret-b",
++		"bogus://" + host + "/secret-a?token=secret-b",
++		"http://" + host + " /secret-a?token=\"secret-b",
++		"http://" + host + "/%zz/secret-a",
++	} {
++		resp, err := HttpRequest(context.Background(), url, "GET", nil, nil)
++		if err == nil {
++			resp.Body.Close()
++			t.Errorf("%s: no error", url)
++			continue
++		}
++		if strings.Contains(err.Error(), "secret") {
++			t.Errorf("%s: %v", url, err)
++		}
++	}
++}
++
++// Another host learns neither the headers named nor the address the redirect
++// came from, whose path and query may hold a token.
++func TestSameOrigin(t *testing.T) {
++	for _, c := range []struct {
++		from, to string
++		want     bool
++	}{
++		{"https://a.example/x", "https://A.example/y", true},
++		{"http://a.example/x", "https://a.example/y", true},
++		{"https://a.example/x", "http://a.example/y", false},
++		{"https://a.example/x", "https://sub.a.example/y", false},
++		{"https://a.example/x", "https://a.example:8443/y", false},
++	} {
++		from, _ := URL.Parse(c.from)
++		to, _ := URL.Parse(c.to)
++		if got := sameOrigin(to, from); got != c.want {
++			t.Errorf("%s to %s: %v", c.from, c.to, got)
++		}
++	}
++}
+diff --git a/component/resource/fetcher.go b/component/resource/fetcher.go
+index 8257f1cb..80f80337 100644
+--- a/component/resource/fetcher.go
++++ b/component/resource/fetcher.go
+@@ -2,6 +2,7 @@ package resource
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"io"
+ 	"io/fs"
+ 	"os"
+@@ -34,6 +35,8 @@ type Fetcher[V any] struct {
+ 	interval     time.Duration
+ 	onUpdate     func(V)
+ 	watcher      *fswatch.Watcher
++	// loadBufMutex guards hash and updatedAt too: an update from the API runs
++	// while the pull loop runs one of its own. From Citrus 7f316f1c.
+ 	loadBufMutex sync.Mutex
+ 	backoff      slowdown.Backoff
+ }
+@@ -51,16 +54,24 @@ func (f *Fetcher[V]) VehicleType() P.VehicleType {
+ }
+ 
+ func (f *Fetcher[V]) UpdatedAt() time.Time {
++	f.loadBufMutex.Lock()
++	defer f.loadBufMutex.Unlock()
+ 	return f.updatedAt
+ }
+ 
++func (f *Fetcher[V]) setUpdatedAt(t time.Time) {
++	f.loadBufMutex.Lock()
++	f.updatedAt = t
++	f.loadBufMutex.Unlock()
++}
++
+ func (f *Fetcher[V]) Initial() (V, error) {
+ 	if stat, fErr := os.Stat(f.vehicle.Path()); fErr == nil {
+ 		// local file exists, use it first
+ 		buf, err := os.ReadFile(f.vehicle.Path())
+ 		modTime := stat.ModTime()
+ 		contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), false)
+-		f.updatedAt = modTime // reset updatedAt to file's modTime
++		f.setUpdatedAt(modTime) // reset updatedAt to file's modTime
+ 
+ 		if err == nil {
+ 			err = f.startPullLoop(time.Since(modTime) > f.interval)
+@@ -82,7 +93,7 @@ func (f *Fetcher[V]) Initial() (V, error) {
+ 				modTime = stat.ModTime()
+ 			}
+ 			contents, _, err := f.loadBuf(buf, utils.MakeHash(buf), true)
+-			f.updatedAt = modTime // reset updatedAt to file's modTime
++			f.setUpdatedAt(modTime) // reset updatedAt to file's modTime
+ 
+ 			if err == nil {
+ 				log.Infoln("[Provider] %s extract successful from bundle file", f.Name())
+@@ -115,12 +126,38 @@ func (f *Fetcher[V]) Initial() (V, error) {
+ }
+ 
+ func (f *Fetcher[V]) Update() (V, bool, error) {
+-	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
++	// ClashFest core patch 0062: an http vehicle has its answers parsed while it
++	// still can ask another address. What was parsed there is not parsed again.
++	var parsed *V
++	var parsedHash utils.HashType
++	read := f.vehicle.Read
++	if h, ok := f.vehicle.(*HTTPVehicle); ok {
++		read = func(ctx context.Context, oldHash utils.HashType) ([]byte, utils.HashType, error) {
++			return h.ReadAccepted(ctx, oldHash, func(buf []byte, hash utils.HashType) error {
++				if oldHash.Equal(hash) { // what is loaded already
++					return nil
++				}
++				contents, err := f.parse(buf)
++				if err == nil {
++					parsed, parsedHash = &contents, hash
++				}
++				return err
++			})
++		}
++	}
++	f.loadBufMutex.Lock()
++	oldHash := f.hash
++	f.loadBufMutex.Unlock()
++	buf, hash, err := read(f.ctx, oldHash)
+ 	if err != nil {
+ 		f.backoff.AddAttempt() // add a failed attempt to backoff
+ 		return lo.Empty[V](), false, err
+ 	}
+-	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
++	parser := f.parse
++	if parsed != nil && parsedHash.Equal(hash) {
++		parser = func([]byte) (V, error) { return *parsed, nil }
++	}
++	return f.loadParsed(buf, hash, f.vehicle.Type() != P.File, parser)
+ }
+ 
+ func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+@@ -128,6 +165,15 @@ func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+ }
+ 
+ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (V, bool, error) {
++	if f.vehicle.Type() == P.HTTP { // a local file may be empty
++		if err := CheckDownload(buf); err != nil {
++			return lo.Empty[V](), false, err
++		}
++	}
++	return f.loadParsed(buf, hash, updateFile, f.parse)
++}
++
++func (f *Fetcher[V]) loadParsed(buf []byte, hash utils.HashType, updateFile bool, parser Parser[V]) (V, bool, error) {
+ 	f.loadBufMutex.Lock()
+ 	defer f.loadBufMutex.Unlock()
+ 
+@@ -145,7 +191,7 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
+ 		return lo.Empty[V](), true, nil
+ 	}
+ 
+-	contents, err := f.parser(buf)
++	contents, err := parser(buf)
+ 	if err != nil {
+ 		f.backoff.AddAttempt() // add a failed attempt to backoff
+ 		return lo.Empty[V](), false, err
+@@ -167,6 +213,17 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
+ 	return contents, false, nil
+ }
+ 
++// parse runs the parser and turns a panic into an error: a file the parser has
++// a bug with must fail its update, not the core. From Citrus 60ff8ba9.
++func (f *Fetcher[V]) parse(buf []byte) (contents V, err error) {
++	defer func() {
++		if r := recover(); r != nil {
++			contents, err = lo.Empty[V](), fmt.Errorf("parse %s: %v", f.name, r)
++		}
++	}()
++	return f.parser(buf)
++}
++
+ func (f *Fetcher[V]) Close() error {
+ 	f.ctxCancel()
+ 	if f.watcher != nil {
+@@ -176,7 +233,7 @@ func (f *Fetcher[V]) Close() error {
+ }
+ 
+ func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
+-	initialInterval := f.interval - time.Since(f.updatedAt)
++	initialInterval := f.interval - time.Since(f.UpdatedAt())
+ 	if initialInterval > f.interval {
+ 		initialInterval = f.interval
+ 	}
+diff --git a/component/resource/fetcher_content_test.go b/component/resource/fetcher_content_test.go
+new file mode 100644
+index 00000000..8e631c0d
+--- /dev/null
++++ b/component/resource/fetcher_content_test.go
+@@ -0,0 +1,264 @@
++package resource
++
++// ClashFest core patch 0062: what a download may put in place of the copy that
++// works, and what it may tell a host other than the provider's own.
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/log"
++
++	mhttp "github.com/metacubex/http"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// parseGood is a parser that knows one format.
++func parseGood(buf []byte) (string, error) {
++	if !strings.HasPrefix(string(buf), "good") {
++		return "", errors.New("wrong format")
++	}
++	return string(buf), nil
++}
++
++// anything is a parser that takes all, as the one of text rules nearly does.
++func anything(buf []byte) (string, error) { return string(buf), nil }
++
++func cachedFetcher(t *testing.T, h *HTTPVehicle, parser Parser[string]) *Fetcher[string] {
++	t.Helper()
++	h.path = filepath.Join(t.TempDir(), "provider")
++	require.NoError(t, os.WriteFile(h.path, []byte("good cached"), 0o600))
++	updates := 0
++	f := NewFetcher[string]("test", 0, h, nil, parser, func(string) { updates++ })
++	t.Cleanup(func() { _ = f.Close() })
++	contents, err := f.Initial()
++	require.NoError(t, err)
++	require.Equal(t, "good cached", contents)
++	t.Cleanup(func() { assert.LessOrEqual(t, updates, 2) })
++	return f
++}
++
++func badAnswers(full string) map[string]http.HandlerFunc {
++	return map[string]http.HandlerFunc{
++		"block page":     status(200, "\n<!DOCTYPE HTML><html>blocked</html>\n"),
++		"captive portal": status(200, "<!-- wifi -->\n<head><meta http-equiv=\"refresh\"></head>\n"),
++		"empty":          status(200, ""),
++		"blank":          status(200, " \r\n\n"),
++		"breaks off": func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Length", "4096")
++			_, _ = w.Write([]byte(full))
++		},
++		"breaks off chunked": func(w http.ResponseWriter, r *http.Request) {
++			_, _ = w.Write([]byte(full))
++			w.(http.Flusher).Flush()
++			panic(http.ErrAbortHandler)
++		},
++	}
++}
++
++// A bad answer with status 200 leaves the cached copy, in memory and on disk.
++func TestBadAnswerKeepsTheCachedCopy(t *testing.T) {
++	for name, handler := range badAnswers("good new") {
++		t.Run(name, func(t *testing.T) {
++			f := cachedFetcher(t, vehicle(newMirror(t, handler).URL, time.Second), anything)
++			before := f.UpdatedAt()
++			_, _, err := f.Update()
++			assert.Error(t, err)
++			assert.Equal(t, before, f.UpdatedAt(), "it is not an update")
++			file, err := os.ReadFile(f.Vehicle().Path())
++			require.NoError(t, err)
++			assert.Equal(t, "good cached", string(file))
++		})
++	}
++}
++
++// With another address, a bad answer sends the update on to it: also one only
++// the parser can tell.
++func TestBadAnswerTriesTheFallback(t *testing.T) {
++	answers := badAnswers("good new")
++	answers["wrong format"] = status(200, `{"error":"limit"}`)
++	for name, handler := range answers {
++		t.Run(name, func(t *testing.T) {
++			backup := newMirror(t, status(200, "good backup"))
++			h := vehicle(newMirror(t, handler).URL, time.Second, backup.URL)
++			seen := 0
++			h.SetInRead(func(*mhttp.Response) { seen++ })
++			f := cachedFetcher(t, h, parseGood)
++			contents, _, err := f.Update()
++			require.NoError(t, err)
++			assert.Equal(t, "good backup", contents)
++			assert.Equal(t, 1, seen, "only the answer that was taken is shown")
++		})
++	}
++	t.Run("nothing good", func(t *testing.T) {
++		h := vehicle(newMirror(t, status(200, "bad")).URL, time.Second, newMirror(t, status(200, "worse")).URL)
++		f := cachedFetcher(t, h, parseGood)
++		_, _, err := f.Update()
++		assert.ErrorContains(t, err, "wrong format")
++	})
++}
++
++// A cached page of an older version is not taken for the provider's content.
++func TestCachedPageIsReplaced(t *testing.T) {
++	h := vehicle(newMirror(t, status(200, "good new")).URL, time.Second)
++	h.path = filepath.Join(t.TempDir(), "provider")
++	require.NoError(t, os.WriteFile(h.path, []byte("<html>blocked</html>"), 0o600))
++	f := NewFetcher[string]("test", 0, h, nil, anything, nil)
++	defer f.Close()
++	contents, err := f.Initial()
++	require.NoError(t, err)
++	assert.Equal(t, "good new", contents)
++}
++
++// A file over size-limit is an error, not a file cut in the middle.
++func TestSizeLimitDoesNotCut(t *testing.T) {
++	server := newMirror(t, status(200, "0123456789"))
++	for limit, ok := range map[int64]bool{0: true, 9: false, 10: true} {
++		h := vehicle(server.URL, time.Second)
++		h.sizeLimit = limit
++		buf, _, err := h.Read(context.Background(), utils.HashType{})
++		assert.Equal(t, ok, err == nil, "limit %d: %v", limit, err)
++		if ok {
++			assert.Equal(t, "0123456789", string(buf))
++		}
++	}
++}
++
++// The configured headers belong to the provider's own address. Neither a
++// fallback address nor the target of a redirect gets them, nor the address
++// itself, which may hold a token, as the referer.
++func TestConfiguredHeadersStayWithTheirHost(t *testing.T) {
++	const token = "SECRETTOKEN"
++	secret := mhttp.Header{"Authorization": {token}, "Cookie": {token}, "X-Token": {token}, "x-hwid": {token}, "User-Agent": {"agent"}}
++	requireClean := func(t *testing.T, got http.Header) {
++		t.Helper()
++		require.NotNil(t, got, "not asked")
++		for name, values := range got {
++			assert.NotContains(t, strings.Join(values, ""), token, name)
++		}
++		assert.Equal(t, "agent", got.Get("User-Agent"))
++	}
++
++	var other http.Header
++	backup := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++		other = r.Header.Clone()
++		_, _ = w.Write([]byte("good"))
++	})
++	t.Run("fallback", func(t *testing.T) {
++		other = nil
++		h := vehicle(newMirror(t, status(500, "")).URL, time.Second, backup.URL)
++		h.header = secret
++		_, _, err := h.Read(context.Background(), utils.HashType{})
++		require.NoError(t, err)
++		requireClean(t, other)
++	})
++	t.Run("redirect", func(t *testing.T) {
++		other = nil
++		var own http.Header
++		main := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++			own = r.Header.Clone()
++			http.Redirect(w, r, backup.URL, http.StatusFound)
++		})
++		h := vehicle(main.URL+"/sub/"+token+"?t="+token, time.Second)
++		h.header = secret
++		_, _, err := h.Read(context.Background(), utils.HashType{})
++		require.NoError(t, err)
++		assert.Equal(t, token, own.Get("X-Token"))
++		assert.Equal(t, token, own.Get("X-Hwid"))
++		requireClean(t, other)
++	})
++	t.Run("same host", func(t *testing.T) {
++		var own http.Header
++		main := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++			if r.URL.Path != "/new" {
++				w.WriteHeader(500)
++				return
++			}
++			own = r.Header.Clone()
++			_, _ = w.Write([]byte("good"))
++		})
++		h := vehicle(main.URL+"/old", time.Second, main.URL+"/new")
++		h.header = secret
++		_, _, err := h.Read(context.Background(), utils.HashType{})
++		require.NoError(t, err)
++		assert.Equal(t, token, own.Get("X-Token"))
++	})
++}
++
++// A failed update shows no part of an address that may hold a token, neither in
++// the error the API returns nor in the log. From SlothClash core patch 0053.
++func TestFailedUpdateHidesTheAddress(t *testing.T) {
++	const secret = "SECRETTOKEN"
++	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Redirect(w, r, "http://127.0.0.1:1/other/"+secret+"?b="+secret, http.StatusFound)
++	}))
++	defer redirect.Close()
++	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(300 * time.Millisecond) }))
++	defer hang.Close()
++	logs := log.Subscribe()
++	defer log.UnSubscribe(logs)
++	for name, base := range map[string]string{"refused": "http://127.0.0.1:1", "redirect": redirect.URL, "timeout": hang.URL, "scheme": "bogus://h", "quotes": "http://127.0.0.1:1/a \"b", "escape": "http://127.0.0.1:1/%zz"} {
++		for _, fallback := range [][]string{nil, {"http://127.0.0.1:1/m/" + secret + "?t=" + secret}} {
++			h := NewHTTPVehicle(base+"/sub/"+secret+"?token="+secret, "x", "", nil, 100*time.Millisecond, 0, WithFallbackURLs("p", fallback))
++			f := NewFetcher[string]("p", time.Hour, h, nil, anything, nil)
++			_, _, err := f.Update()
++			if assert.Error(t, err, name) {
++				assert.NotContains(t, err.Error(), secret, name)
++			}
++			f.updateWithLog()
++			_ = f.Close()
++		}
++	}
++	seen := 0
++	for {
++		select {
++		case event := <-logs:
++			if strings.Contains(event.Payload, "[Provider]") {
++				seen++
++			}
++			assert.NotContains(t, event.Payload, secret)
++			continue
++		case <-time.After(200 * time.Millisecond):
++		}
++		break
++	}
++	assert.GreaterOrEqual(t, seen, 12)
++}
++
++// A parser with a bug on some content fails the update, not the core.
++func TestParserPanicIsAnError(t *testing.T) {
++	f := cachedFetcher(t, vehicle(newMirror(t, status(200, "bad")).URL, time.Second), func(buf []byte) (string, error) {
++		if string(buf) == "bad" {
++			panic("index out of range")
++		}
++		return string(buf), nil
++	})
++	_, _, err := f.Update()
++	assert.ErrorContains(t, err, "index out of range")
++}
++
++// An update parses what it downloaded once.
++func TestUpdateParsesOnce(t *testing.T) {
++	parsed := 0
++	f := cachedFetcher(t, vehicle(newMirror(t, status(200, "good new")).URL, time.Second), func(buf []byte) (string, error) {
++		parsed++
++		return string(buf), nil
++	})
++	contents, same, err := f.Update()
++	require.NoError(t, err)
++	assert.False(t, same)
++	assert.Equal(t, "good new", contents)
++	_, same, err = f.Update()
++	require.NoError(t, err)
++	assert.True(t, same)
++	assert.Equal(t, 2, parsed, "the cached file and the update")
++}
+diff --git a/component/resource/redact.go b/component/resource/redact.go
+index 7d7a554c..3e0d1523 100644
+--- a/component/resource/redact.go
++++ b/component/resource/redact.go
+@@ -1,63 +1,9 @@
+ package resource
+ 
+-// ClashFest core patch 0051: download errors without the secrets of an address.
+-// From Citrus c13727e8 (getmikan).
++import mihomoHttp "github.com/metacubex/mihomo/component/http"
+ 
+-import (
+-	"errors"
+-	URL "net/url"
+-	"regexp"
+-	"strings"
+-)
++// RedactURLs is component/http's, which does it for every request itself since
++// ClashFest core patch 0062; the app calls it by this name.
++func RedactURLs(err error) error { return mihomoHttp.RedactURLs(err) }
+ 
+-// urlOrigin is the scheme and host of an address. Subscription tokens live in
+-// the user info, the query and as often in the path, so a log gets no more.
+-func urlOrigin(raw string) string {
+-	u, err := URL.Parse(raw)
+-	if err != nil || u.Host == "" {
+-		return "<invalid url>"
+-	}
+-	return strings.ToLower(u.Scheme + "://" + u.Host)
+-}
+-
+-var urlInText = regexp.MustCompile(`(?i)https?://[^\s"']+`)
+-
+-// redactedError is an error whose text has every address cut to its origin.
+-type redactedError struct {
+-	text string
+-	err  error
+-}
+-
+-func (e *redactedError) Error() string { return e.text }
+-func (e *redactedError) Unwrap() error { return e.err }
+-
+-// RedactURLs keeps the secrets of a download address out of the text of err,
+-// which ends up in the log, in API answers and in the messages of the app. A
+-// failed request quotes its whole address.
+-func RedactURLs(err error) error {
+-	if err == nil {
+-		return nil
+-	}
+-	text := err.Error()
+-	redacted := urlInText.ReplaceAllStringFunc(text, func(raw string) string {
+-		tail := strings.TrimLeft(raw[strings.Index(raw, "://")+3:], "/")
+-		if !strings.ContainsAny(tail, "/?#@") {
+-			return raw // nothing but the host
+-		}
+-		return urlOrigin(raw) + "/***"
+-	})
+-	if redacted == text {
+-		return err
+-	}
+-	return &redactedError{text: redacted, err: withoutAddress(err)}
+-}
+-
+-// withoutAddress skips the request error, whose fields hold the address, but
+-// keeps what it wraps for errors.Is and errors.As.
+-func withoutAddress(err error) error {
+-	var urlErr *URL.Error
+-	if errors.As(err, &urlErr) {
+-		return urlErr.Err
+-	}
+-	return err
+-}
++func urlOrigin(raw string) string { return mihomoHttp.Origin(raw) }
+diff --git a/component/resource/vehicle.go b/component/resource/vehicle.go
+index 9ec25dc8..483ea013 100644
+--- a/component/resource/vehicle.go
++++ b/component/resource/vehicle.go
+@@ -139,6 +139,8 @@ const fallbackBudget = 3
+ // status 200, which a text rule list would otherwise take for rules.
+ var errHTMLPage = errors.New("the answer is an HTML page")
+ 
++var errEmptyAnswer = errors.New("the answer is empty")
++
+ // ParseFallbackURLs checks the fallback-urls of a provider: http and
+ // https only, with empty entries skipped and repeats of the main url and
+ // of each other dropped. Errors do not quote the address, which may hold a token.
+@@ -191,8 +193,15 @@ func (h *HTTPVehicle) SetInRead(fn func(response *http.Response)) {
+ }
+ 
+ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []byte, hash utils.HashType, err error) {
++	return h.ReadAccepted(ctx, oldHash, nil)
++}
++
++// ReadAccepted is Read with a check of the content: an answer that accept
++// refuses is a failure of its address, like one that did not come, and the next
++// address is tried. accept may be nil. ClashFest core patch 0062.
++func (h *HTTPVehicle) ReadAccepted(ctx context.Context, oldHash utils.HashType, accept func(buf []byte, hash utils.HashType) error) (buf []byte, hash utils.HashType, err error) {
+ 	if len(h.fallbackURLs) == 0 {
+-		return h.readURL(ctx, h.url, h.header, oldHash, h.timeout, false)
++		return h.readURL(ctx, h.url, h.header, oldHash, h.timeout, false, accept)
+ 	}
+ 	urls := append([]string{h.url}, h.fallbackURLs...)
+ 	deadline := time.Now().Add(fallbackBudget * h.timeout)
+@@ -204,7 +213,7 @@ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []b
+ 				timeout = share
+ 			}
+ 		}
+-		buf, hash, err = h.readURL(ctx, url, h.headerFor(url), oldHash, timeout, true)
++		buf, hash, err = h.readURL(ctx, url, h.headerFor(url), oldHash, timeout, true, accept)
+ 		if err == nil {
+ 			if i > 0 {
+ 				log.Infoln("[Provider] %s: loaded from fallback address %d (%s)", h.name, i, urlOrigin(url))
+@@ -222,37 +231,58 @@ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []b
+ 	return nil, utils.HashType{}, fmt.Errorf("no address answered: %s", strings.Join(reasons, "; "))
+ }
+ 
+-// headerFor returns the configured headers for a request to url. Like
+-// net/http on a redirect, it does not hand the credentials meant for the main
+-// address to another host or to plain http.
++// publicHeaders are the configured headers another host may see: they say what
++// the client is and takes, not who is asking.
++var publicHeaders = map[string]bool{"User-Agent": true, "Accept": true, "Accept-Language": true}
++
++// headerFor returns the configured headers for a request to url. Another host
++// than the main address, or plain http, gets the public ones only: any of the
++// others may be a credential, whatever its name (X-Token, x-hwid).
+ func (h *HTTPVehicle) headerFor(url string) http.Header {
+ 	if url == h.url || urlOrigin(url) == urlOrigin(h.url) {
+ 		return h.header
+ 	}
+ 	header := make(http.Header, len(h.header))
+ 	for k, v := range h.header {
+-		switch http.CanonicalHeaderKey(k) {
+-		case "Authorization", "Proxy-Authorization", "Cookie":
+-		default:
++		if publicHeaders[http.CanonicalHeaderKey(k)] {
+ 			header[k] = v
+ 		}
+ 	}
+ 	return header
+ }
+ 
+-func looksLikeHTML(buf []byte) bool {
++// privateHeaders names the headers a redirect to another host must not carry
++// along: the configured ones, and the user info of the address.
++func (h *HTTPVehicle) privateHeaders() []string {
++	names := []string{"Authorization"}
++	for k := range h.header {
++		if !publicHeaders[http.CanonicalHeaderKey(k)] {
++			names = append(names, k)
++		}
++	}
++	return names
++}
++
++// CheckDownload reports content that no provider has, in any format: nothing,
++// or a web page. What passes may still be of the wrong format, which the parser
++// of the provider tells.
++func CheckDownload(buf []byte) error {
+ 	buf = bytes.TrimSpace(bytes.TrimPrefix(buf, []byte("\xef\xbb\xbf")))
+-	if len(buf) > 14 {
+-		buf = buf[:14]
++	if len(buf) == 0 {
++		return errEmptyAnswer
+ 	}
+-	buf = bytes.ToLower(buf)
+-	return bytes.HasPrefix(buf, []byte("<!doctype html")) || bytes.HasPrefix(buf, []byte("<html"))
++	// a page may begin with a comment, a head or an xml line; << is a YAML
++	// merge key
++	if buf[0] == '<' && !bytes.HasPrefix(buf, []byte("<<")) {
++		return errHTMLPage
++	}
++	return nil
+ }
+ 
+ // readURL reads one address with a timeout of its own. With fallback
+ // addresses, inRead sees only the response that answered; a lone address
+ // keeps showing it every response, as before.
+-func (h *HTTPVehicle) readURL(ctx context.Context, url string, header http.Header, oldHash utils.HashType, timeout time.Duration, fallback bool) (buf []byte, hash utils.HashType, err error) {
++func (h *HTTPVehicle) readURL(ctx context.Context, url string, header http.Header, oldHash utils.HashType, timeout time.Duration, fallback bool, accept func(buf []byte, hash utils.HashType) error) (buf []byte, hash utils.HashType, err error) {
+ 	ctx, cancel := context.WithTimeout(ctx, timeout)
+ 	defer cancel()
+ 	setIfNoneMatch := false
+@@ -268,9 +298,8 @@ func (h *HTTPVehicle) readURL(ctx context.Context, url string, header http.Heade
+ 			setIfNoneMatch = true
+ 		}
+ 	}
+-	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, mihomoHttp.WithSpecialProxy(h.proxy))
++	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, mihomoHttp.WithSpecialProxy(h.proxy), mihomoHttp.WithOriginOnlyHeaders(h.privateHeaders()...))
+ 	if err != nil {
+-		err = RedactURLs(err)
+ 		return
+ 	}
+ 	defer resp.Body.Close()
+@@ -291,19 +320,28 @@ func (h *HTTPVehicle) readURL(ctx context.Context, url string, header http.Heade
+ 	}
+ 	var reader io.Reader = resp.Body
+ 	if h.sizeLimit > 0 {
+-		reader = io.LimitReader(reader, h.sizeLimit)
++		reader = io.LimitReader(reader, h.sizeLimit+1)
+ 	}
+ 	buf, err = io.ReadAll(reader)
+ 	if err != nil {
+ 		return
+ 	}
+-	if fallback && looksLikeHTML(buf) {
+-		return nil, utils.HashType{}, errHTMLPage
++	if h.sizeLimit > 0 && int64(len(buf)) > h.sizeLimit {
++		// not the part that fits: it would pass for the whole
++		return nil, utils.HashType{}, fmt.Errorf("the answer is over the size-limit of %d bytes", h.sizeLimit)
++	}
++	if err = CheckDownload(buf); err != nil {
++		return nil, utils.HashType{}, err
++	}
++	hash = utils.MakeHash(buf)
++	if accept != nil {
++		if err = accept(buf, hash); err != nil {
++			return nil, utils.HashType{}, err
++		}
+ 	}
+ 	if h.inRead != nil && fallback {
+ 		h.inRead(resp)
+ 	}
+-	hash = utils.MakeHash(buf)
+ 	if etag {
+ 		cachefile.Cache().SetETagWithHash(url, cachefile.EtagWithHash{
+ 			Hash: hash,
+diff --git a/component/resource/vehicle_test.go b/component/resource/vehicle_test.go
+index d9051434..644ad5b9 100644
+--- a/component/resource/vehicle_test.go
++++ b/component/resource/vehicle_test.go
+@@ -326,18 +326,20 @@ func TestHTTPVehicleFallbackOnHTMLPage(t *testing.T) {
+ 	assert.Equal(t, "backup", string(buf))
+ }
+ 
+-// The credentials of the main address do not go to another host.
++// The headers of the main address do not go to another host, but for those that
++// only name the client.
+ func TestHTTPVehicleFallbackHeaders(t *testing.T) {
+ 	main := newMirror(t, status(500, ""))
+ 	var got http.Header
+-	backup := newMirror(t, func(w http.ResponseWriter, r *http.Request) { got = r.Header.Clone() })
++	backup := newMirror(t, func(w http.ResponseWriter, r *http.Request) { got = r.Header.Clone(); _, _ = w.Write([]byte("backup")) })
+ 	h := vehicle(main.URL, time.Second, backup.URL)
+-	h.header = mhttp.Header{"Authorization": {"secret"}, "Cookie": {"secret"}, "X-Custom": {"kept"}}
++	h.header = mhttp.Header{"Authorization": {"secret"}, "Cookie": {"secret"}, "X-Custom": {"secret"}, "User-Agent": {"kept"}}
+ 	_, _, err := h.Read(context.Background(), utils.HashType{})
+ 	require.NoError(t, err)
+ 	assert.Empty(t, got.Get("Authorization"))
+ 	assert.Empty(t, got.Get("Cookie"))
+-	assert.Equal(t, "kept", got.Get("X-Custom"))
++	assert.Empty(t, got.Get("X-Custom"))
++	assert.Equal(t, "kept", got.Get("User-Agent"))
+ }
+ 
+ // Addresses that hang share what is left of the budget, and the last one is
+diff --git a/rules/provider/content_test.go b/rules/provider/content_test.go
+new file mode 100644
+index 00000000..39d523d5
+--- /dev/null
++++ b/rules/provider/content_test.go
+@@ -0,0 +1,98 @@
++package provider
++
++import (
++	"bytes"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++	"github.com/metacubex/mihomo/rules/common"
++
++	"github.com/klauspost/compress/zstd"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func parseTestRule(tp, payload, target string, params []string, _ map[string][]C.Rule) (C.Rule, error) {
++	if tp != "DOMAIN" {
++		return nil, assert.AnError
++	}
++	return common.NewDomain(payload, target), nil
++}
++
++func mrsOf(t *testing.T, behavior P.RuleBehavior, rules string) []byte {
++	t.Helper()
++	var out bytes.Buffer
++	require.NoError(t, ConvertToMrs([]byte(rules), behavior, P.TextRule, &out))
++	return out.Bytes()
++}
++
++// ClashFest core patch 0062: an answer that is no rule set of the declared
++// format fails the update, and the rules and the file stay.
++func TestBadRuleSetKeepsTheRules(t *testing.T) {
++	const page = "<!DOCTYPE html>\n<html>\n<body>blocked</body>\n</html>\n"
++	domains := mrsOf(t, P.Domain, "example.com\n+.example.org\n")
++	encoder, err := zstd.NewWriter(nil)
++	require.NoError(t, err)
++	good := map[string]map[string]string{
++		"yaml": {"domain": "payload:\n  - example.com\n", "ipcidr": "payload:\n  - 10.0.0.0/8\n", "classical": "payload:\n  - DOMAIN,example.com\n"},
++		"text": {"domain": "example.com\n", "ipcidr": "10.0.0.0/8\n", "classical": "DOMAIN,example.com\n"},
++		"mrs":  {"domain": string(domains), "ipcidr": string(mrsOf(t, P.IPCIDR, "10.0.0.0/8\n"))},
++	}
++	bad := map[string]string{
++		"page": page, "one-line page": "<html>blocked</html>", "empty": "", "blank": "\n \n",
++		"json": `{"code":403,"message":"limit"}`, "json lines": "{\n  \"code\": 403,\n  \"message\": \"limit\"\n}\n",
++		"text to nobody": "Access denied, please log in first!/\nSee http://portal/\n",
++		"proxies":        "proxies:\n  - {name: a, type: direct}\n",
++		"cut mrs":        string(domains[:len(domains)/2]),
++		"empty zstd":     string(encoder.EncodeAll(nil, nil)),
++	}
++	for format, behaviors := range good {
++		for behavior, content := range behaviors {
++			for name, answer := range bad {
++				t.Run(format+" "+behavior+" "+name, func(t *testing.T) {
++					answer := answer
++					C.SetHomeDir(t.TempDir())
++					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(answer)) }))
++					defer server.Close()
++					path := filepath.Join(C.Path.HomeDir(), "rules")
++					require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
++					p, err := ParseRuleProvider("r", map[string]any{"type": "http", "behavior": behavior, "format": format, "url": server.URL, "path": path}, parseTestRule, noBundle)
++					require.NoError(t, err)
++					defer p.(*RuleSetProvider).Close()
++					require.NoError(t, p.Initial())
++					count := p.Count()
++					require.NotZero(t, count)
++					assert.Error(t, p.Update())
++					assert.Equal(t, count, p.Count())
++					file, err := os.ReadFile(path)
++					require.NoError(t, err)
++					assert.Equal(t, content, string(file))
++				})
++			}
++		}
++	}
++}
++
++// A rule set without rules is still one.
++func TestRuleSetWithoutRules(t *testing.T) {
++	for _, c := range []struct {
++		format P.RuleFormat
++		body   string
++	}{
++		{P.TextRule, "# nothing yet\n// nor here\n"},
++		{P.YamlRule, "payload: []\n"},
++		{P.YamlRule, "payload:\n"},
++		{P.YamlRule, "# nothing yet\npayload:\n"},
++		{P.YamlRule, "rules: []\nversion: 1\n"},
++	} {
++		strategy, err := rulesParse([]byte(c.body), newStrategy(P.Domain, nil), c.format)
++		if assert.NoError(t, err, c.body) {
++			assert.Zero(t, strategy.Count())
++		}
++	}
++}
+diff --git a/rules/provider/mrs_reader.go b/rules/provider/mrs_reader.go
+index 66f62127..2de62434 100644
+--- a/rules/provider/mrs_reader.go
++++ b/rules/provider/mrs_reader.go
+@@ -57,8 +57,8 @@ func rulesMrsParse(buf []byte, strategy ruleStrategy) (ruleStrategy, error) {
+ 			return nil, errors.New("length is invalid")
+ 		}
+ 		if length > 0 {
+-			extra := make([]byte, length)
+-			_, err = io.ReadFull(reader, extra)
++			// not into a buffer of the size the file claims
++			_, err = io.CopyN(io.Discard, reader, length)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+diff --git a/rules/provider/provider.go b/rules/provider/provider.go
+index 2e7829ae..06e374d9 100644
+--- a/rules/provider/provider.go
++++ b/rules/provider/provider.go
+@@ -170,8 +170,35 @@ func newStrategy(behavior P.RuleBehavior, parse common.ParseRuleFunc) ruleStrate
+ var (
+ 	ErrNoPayload     = errors.New("file must have a `payload` field")
+ 	ErrInvalidFormat = errors.New("invalid format")
++	ErrNoRule        = errors.New("none of the lines is a rule")
+ )
+ 
++// notRules reports a first line that begins a web page, a JSON answer or a YAML
++// file, which the domain rules would take for names. ClashFest core patch 0062.
++func notRules(line string) bool {
++	for _, prefix := range []string{"<", "{", "[{", "[\"", "[]"} {
++		if strings.HasPrefix(line, prefix) {
++			return true
++		}
++	}
++	return strings.HasSuffix(line, ":") && !strings.HasSuffix(line, "::")
++}
++
++// emptyPayload reports a YAML rule set whose list is there and empty.
++func emptyPayload(buf []byte) bool {
++	var keys map[string]any
++	if err := yaml.Unmarshal(buf, &keys); err != nil {
++		return false
++	}
++	for _, key := range []string{"payload", "rules"} {
++		if value, ok := keys[key]; ok {
++			list, isList := value.([]any)
++			return value == nil || isList && len(list) == 0
++		}
++	}
++	return false
++}
++
+ func rulesParse(buf []byte, strategy ruleStrategy, format P.RuleFormat) (ruleStrategy, error) {
+ 	strategy.Reset()
+ 	if format == P.MrsRule {
+@@ -183,6 +210,7 @@ func rulesParse(buf []byte, strategy ruleStrategy, format P.RuleFormat) (ruleStr
+ 	firstLineBuffer := pool.GetBuffer()
+ 	defer pool.PutBuffer(firstLineBuffer)
+ 	firstLineLength := 0
++	lines := 0 // rules seen, valid or not
+ 
+ 	s := 0 // search start index
+ 	for s < len(buf) {
+@@ -195,7 +223,7 @@ func rulesParse(buf []byte, strategy ruleStrategy, format P.RuleFormat) (ruleStr
+ 		} else {
+ 			s = len(buf)                                      // stop loop in next step
+ 			if firstLineLength == 0 && format == P.YamlRule { // no head or only one line body
+-				return nil, ErrNoPayload
++				break
+ 			}
+ 		}
+ 		var str string
+@@ -212,6 +240,9 @@ func rulesParse(buf []byte, strategy ruleStrategy, format P.RuleFormat) (ruleStr
+ 			if strings.HasPrefix(str, "//") { // comment in Premium core
+ 				continue
+ 			}
++			if lines == 0 && notRules(str) {
++				return nil, ErrInvalidFormat
++			}
+ 		case P.YamlRule:
+ 			trimLine := bytes.TrimSpace(line)
+ 			if len(trimLine) == 0 {
+@@ -258,8 +289,17 @@ func rulesParse(buf []byte, strategy ruleStrategy, format P.RuleFormat) (ruleStr
+ 			continue
+ 		}
+ 
++		lines++
+ 		strategy.Insert(str)
+ 	}
++	// Neither is a rule set without rules, which would take the place of the
++	// one that works (ClashFest core patch 0062).
++	if format == P.YamlRule && firstLineLength == 0 && !emptyPayload(buf) {
++		return nil, ErrNoPayload
++	}
++	if lines > 0 && strategy.Count() == 0 {
++		return nil, ErrNoRule
++	}
+ 
+ 	strategy.FinishInsert()
+ 
