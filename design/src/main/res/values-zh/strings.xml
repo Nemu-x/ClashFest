@@ -917,6 +917,8 @@
     <string name="fingerprint_policy_modern">现代（推荐）</string>
     <string name="fingerprint_policy_compatibility">兼容</string>
     <string name="fingerprint_policy_effective">%1$s：%2$s</string>
+    <string name="power_save">熄屏时省电</string>
+    <string name="power_save_summary">熄屏时降低服务器健康检查频率，设备休眠时暂停检查。不影响现有连接，亮屏后立即补做过期的检查。</string>
     <string name="network_switch_reaction">响应网络切换</string>
     <string name="reality_mlkem_policy">REALITY：ML-KEM 密钥共享</string>
     <string name="reality_mlkem_auto">自动：按服务器学习（推荐）</string>

@@ -50,8 +50,9 @@ object Clash {
         Bridge.nativeCancelGeoDownload()
     }
 
-    fun suspendCore(suspended: Boolean) {
-        Bridge.nativeSuspend(suspended)
+    /** Slows or pauses the core's periodic work (core patch 0044); traffic is not affected. */
+    fun setPowerMode(mode: PowerMode) {
+        Bridge.nativeSetPowerMode(mode.native)
     }
 
     fun queryTunnelState(): TunnelState {

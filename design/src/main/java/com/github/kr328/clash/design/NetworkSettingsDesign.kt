@@ -148,6 +148,13 @@ class NetworkSettingsDesign(
             fingerprintPref.listener = OnChangedListener { launch(Dispatchers.Main) { refreshFingerprints() } }
 
             switch(
+                value = srvStore::powerSave,
+                title = R.string.power_save,
+                summary = R.string.power_save_summary,
+                configure = vpnDependencies::add,
+            )
+
+            switch(
                 value = srvStore::keepConnectionsOnOldProxy,
                 title = R.string.keep_connections_on_old_proxy,
                 summary = R.string.keep_connections_on_old_proxy_summary,
