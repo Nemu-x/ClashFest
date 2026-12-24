@@ -21,6 +21,7 @@ import com.github.kr328.clash.design.store.UiStore
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.design.util.layoutInflater
 import com.github.kr328.clash.design.util.root
+import com.github.kr328.clash.core.model.FingerprintPolicy
 import com.github.kr328.clash.core.model.RealityMlkemPolicy
 import com.github.kr328.clash.service.model.ProxyHardeningMode
 import com.github.kr328.clash.service.store.ServiceStore
@@ -37,6 +38,7 @@ class NetworkSettingsDesign(
     uiStore: UiStore,
     srvStore: ServiceStore,
     running: Boolean,
+    describeFingerprints: suspend () -> String,
 ) : Design<NetworkSettingsDesign.Request>(context) {
     enum class Request {
         Unused
@@ -115,6 +117,35 @@ class NetworkSettingsDesign(
                 empty = R.string.reality_client_version_placeholder,
                 configure = vpnDependencies::add,
             )
+
+            val fingerprintPref = selectableList(
+                value = srvStore::fingerprintPolicy,
+                values = FingerprintPolicy.values(),
+                valuesText = arrayOf(
+                    R.string.fingerprint_policy_modern,
+                    R.string.fingerprint_policy_compatibility,
+                ),
+                title = R.string.fingerprint_policy,
+                configure = vpnDependencies::add,
+            )
+            // What the choice really sends, asked from the core instead of repeated here.
+            val refreshFingerprints: suspend () -> Unit = {
+                val effective = runCatching { describeFingerprints() }.getOrDefault("")
+                if (effective.isNotEmpty()) {
+                    fingerprintPref.summary = context.getString(
+                        R.string.fingerprint_policy_effective,
+                        context.getString(
+                            when (srvStore.fingerprintPolicy) {
+                                FingerprintPolicy.Modern -> R.string.fingerprint_policy_modern
+                                FingerprintPolicy.Compatibility -> R.string.fingerprint_policy_compatibility
+                            },
+                        ),
+                        effective,
+                    )
+                }
+            }
+            launch(Dispatchers.Main) { refreshFingerprints() }
+            fingerprintPref.listener = OnChangedListener { launch(Dispatchers.Main) { refreshFingerprints() } }
 
             switch(
                 value = srvStore::keepConnectionsOnOldProxy,

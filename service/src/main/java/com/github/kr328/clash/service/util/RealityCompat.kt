@@ -8,13 +8,14 @@ import java.io.File
  *
  * Xray-core 26.9.8+ rejects a REALITY ClientHello that does not carry an
  * X25519MLKEM768 key share before X25519. mihomo strips ML-KEM from the hello by
- * default (`reality-opts.support-x25519mlkem768` is false) and, in utls 1.8.8,
- * only the `chrome` fingerprint (Chrome 133) carries the share at all — firefox
- * resolves to 120, safari to 16, and so on. So for every inline proxy that uses
- * REALITY we turn the flag on and pin `client-fingerprint: chrome` unless it is
- * already an ML-KEM-capable fingerprint. A REALITY node with no fingerprint at
- * all cannot dial in mihomo ("REALITY is based on uTLS"), so filling it in is a
- * fix on its own.
+ * default (`reality-opts.support-x25519mlkem768` is false), so for every inline
+ * proxy that uses REALITY we turn the flag on. A node without any fingerprint
+ * gets `client-fingerprint: chrome`: vanilla mihomo cannot dial it ("REALITY is
+ * based on uTLS").
+ *
+ * A fingerprint the profile names is never replaced. When its ClientHello has no
+ * X25519MLKEM768 share the core picks one that does for the hybrid attempt
+ * (core patches 0002 and 0023, `reality-opts.mlkem-client-fingerprint`).
  *
  * Inline `proxies:` only: nodes inside proxy-providers come from remote files
  * the engine fetches itself, and mihomo's provider `override:` has no knob for
@@ -24,10 +25,7 @@ import java.io.File
 object RealityCompat {
     private val realityTypes = setOf("vless", "vmess", "trojan")
 
-    /** `client-fingerprint` values whose ClientHello carries X25519MLKEM768 (metacubex/utls 1.8.8). */
-    private val mlkemFingerprints = setOf("chrome")
-
-    private const val PREFERRED_FINGERPRINT = "chrome"
+    private const val DEFAULT_FINGERPRINT = "chrome"
 
     /** Rewrites `profileDir/config.yaml` in place; true when something changed. */
     fun applyToProfile(profileDir: File): Boolean {
@@ -38,7 +36,7 @@ object RealityCompat {
             val out = applyToText(text) ?: return false
             if (out == text) return false
             configFile.writeText(out)
-            Log.i("RealityCompat: enabled ML-KEM / chrome fingerprint on REALITY proxies in ${configFile.name}")
+            Log.i("RealityCompat: enabled ML-KEM on REALITY proxies in ${configFile.name}")
             true
         } catch (e: Exception) {
             Log.w("RealityCompat: failed on ${configFile.absolutePath}: ${e.message}", e)
@@ -89,9 +87,8 @@ object RealityCompat {
             proxy["reality-opts"] = opts
             changed = true
         }
-        val fingerprint = proxy["client-fingerprint"]?.toString()?.trim()?.lowercase().orEmpty()
-        if (fingerprint !in mlkemFingerprints) {
-            proxy["client-fingerprint"] = PREFERRED_FINGERPRINT
+        if (proxy["client-fingerprint"]?.toString().isNullOrBlank()) {
+            proxy["client-fingerprint"] = DEFAULT_FINGERPRINT
             changed = true
         }
         return changed

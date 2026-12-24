@@ -404,6 +404,23 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeSetRealityPolicy(JNIEnv *en
 }
 
 JNIEXPORT void JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeSetFingerprintPolicy(JNIEnv *env, jobject thiz, jint policy) {
+    TRACE_METHOD();
+
+    setFingerprintPolicy(policy);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryEffectiveFingerprint(JNIEnv *env, jobject thiz, jstring name) {
+    TRACE_METHOD();
+
+    scoped_string _name = get_string(name);
+    scoped_string response = queryEffectiveFingerprint(_name);
+
+    return new_string(response);
+}
+
+JNIEXPORT void JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeSetAgeSecretKey(JNIEnv *env, jobject thiz,
                                                                      jstring key) {
     TRACE_METHOD();

@@ -527,12 +527,17 @@ Panels can rely on these request headers (full detail in [supported-headers.md](
 
 | Header | Value |
 |---|---|
-| `User-Agent` | `clash.meta/v<core version> mihomo/v<core version> citrus/<Citrus release> ClashFest/<app version>`, e.g. `clash.meta/v1.19.35 mihomo/v1.19.35 citrus/v1.0.0-beta.4 ClashFest/1.5.1`. `clash.meta/` leads because Marzban / Remnawave pick the Clash Meta format from the first token; `mihomo/` repeats the version for panels that look for that name. `citrus/` names the [Citrus](https://github.com/getmikan/Citrus) release whose client options ClashFest understands. Up to 1.5.0 the string was `mihomo/<core version> ClashFest/<app version> (xdrive; chain; ...)`: match `ClashFest/` and the core version wherever they stand. A per-profile "User-Agent override" replaces the whole string. |
+| `User-Agent` | `clash.meta/v<core version> mihomo/v<core version> citrus/<Citrus release> ClashFest/<app version>`, e.g. `clash.meta/v1.19.36 mihomo/v1.19.36 citrus/v1.0.0-beta.4 ClashFest/1.5.1`. `clash.meta/` leads because Marzban / Remnawave pick the Clash Meta format from the first token; `mihomo/` repeats the version for panels that look for that name. `citrus/` names the [Citrus](https://github.com/getmikan/Citrus) release whose client options ClashFest understands. Up to 1.5.0 the string was `mihomo/<core version> ClashFest/<app version> (xdrive; chain; ...)`: match `ClashFest/` and the core version wherever they stand. A per-profile "User-Agent override" replaces the whole string. |
 | `x-hwid` | SHA-256 of the package name and Android's per-app ID (hex), stable per install |
 | `x-device-os` | `Android` |
 | `x-ver-os` | Android release, e.g. `15` |
 | `x-device-model` | Manufacturer + model |
 | `x-app-version` | App version name |
+| `X-Client-Fingerprint-Policy` | `modern` when `client-fingerprint: chrome` / `firefox` mean the current browsers on this device (Chrome 155, Firefox 160 in versions after 1.5.1). Absent under the Compatibility setting, where they mean Chrome 133 and Firefox 148, and in older versions. Sent on the fetch of the subscription itself only: not to provider URLs, and not to another host the subscription redirects to |
+
+`X-Client-Fingerprint-Policy` is information, not a negotiation. A panel may use it to leave generic names in the
+config instead of pinning a version. Nothing the server answers changes the setting, and a versioned fingerprint in
+the config (`chrome133`, `firefox160`, ...) is always sent as written.
 
 ---
 

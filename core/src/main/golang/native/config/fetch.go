@@ -78,6 +78,9 @@ func (r route) name() string {
 	return "direct"
 }
 
+// fingerprintPolicyHeader is SubscriptionRequestHeaders.HEADER_FINGERPRINT_POLICY.
+const fingerprintPolicyHeader = "X-Client-Fingerprint-Policy"
+
 // httpStatusError is a non-2xx response. It has to be an error: HttpRequest only fails on transport
 // problems, so without this check a 403 error page is written to disk as config.yaml and only
 // surfaces much later as a confusing YAML parse failure.
@@ -104,6 +107,8 @@ func openUrl(ctx context.Context, url string, includeSubscriptionHeaders bool, v
 	if !viaProxy {
 		options = append(options, clashHttp.WithDialer(dialer.NewDialer()))
 	}
+	// Told to the subscription server alone (core patch 0055).
+	options = append(options, clashHttp.WithOriginOnlyHeaders(fingerprintPolicyHeader))
 	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, hdr, nil, options...)
 
 	if err != nil {

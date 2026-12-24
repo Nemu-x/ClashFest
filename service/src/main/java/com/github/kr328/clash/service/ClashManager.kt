@@ -72,6 +72,12 @@ class ClashManager(private val context: Context) : IClashManager,
         Clash.cancelGeoDownload()
     }
 
+    override fun describeFingerprintPolicy(): String {
+        // The setting cannot change while the VPN runs, so this never moves a running profile.
+        Clash.setFingerprintPolicy(store.fingerprintPolicy)
+        return listOf("chrome", "firefox").mapNotNull { Clash.queryEffectiveFingerprint(it) }.joinToString()
+    }
+
     override fun queryProxyGroup(name: String, proxySort: ProxySort): ProxyGroup {
         return Clash.queryGroup(name, proxySort)
     }

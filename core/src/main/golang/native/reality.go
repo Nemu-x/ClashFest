@@ -35,3 +35,21 @@ func setRealityPolicy(version C.c_string, mlkem C.int) {
 	log.Infoln("REALITY policy: client version %s, X25519MLKEM768 %s",
 		reality.FormatVersion(tlsC.RealityClientVersion), reality.MLKEMPolicyName(int(policy)))
 }
+
+// setFingerprintPolicy decides what the generic client-fingerprint names mean (core patch 0045):
+// 1 is modern, anything else compatibility. Set before a profile is loaded.
+//
+//export setFingerprintPolicy
+func setFingerprintPolicy(policy C.int) {
+	defer guard("setFingerprintPolicy")()
+	tlsC.SetFingerprintPolicy(tlsC.FingerprintPolicy(policy))
+}
+
+// queryEffectiveFingerprint names the ClientHello that client-fingerprint name sends under the
+// current policy, "chrome 155" for example; empty when the name stands for no browser hello.
+//
+//export queryEffectiveFingerprint
+func queryEffectiveFingerprint(name C.c_string) *C.char {
+	defer guard("queryEffectiveFingerprint")()
+	return marshalString(tlsC.EffectiveFingerprint(C.GoString(name)))
+}

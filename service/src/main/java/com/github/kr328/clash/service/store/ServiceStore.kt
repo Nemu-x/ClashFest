@@ -1,6 +1,7 @@
 package com.github.kr328.clash.service.store
 
 import android.content.Context
+import com.github.kr328.clash.core.model.FingerprintPolicy
 import com.github.kr328.clash.core.model.RealityMlkemPolicy
 import com.github.kr328.clash.common.store.Store
 import com.github.kr328.clash.common.store.asStoreProvider
@@ -223,6 +224,16 @@ class ServiceStore(context: Context) {
     var realityClientVersion by store.string(
         key = "reality_client_version",
         defaultValue = ""
+    )
+
+    /**
+     * What `client-fingerprint: chrome` / `firefox` mean in the core (patch 0045,
+     * docs/core-patches.md). Modern sends the newest browser hello the core was checked with.
+     */
+    var fingerprintPolicy: FingerprintPolicy by store.enum(
+        key = "tls_fingerprint_policy",
+        defaultValue = FingerprintPolicy.Modern,
+        values = FingerprintPolicy.values()
     )
 
     private var realityPolicyMigrated by store.boolean(

@@ -683,6 +683,10 @@ Presets only change <b>where</b> files are downloaded from (CDN / host). It is s
     <string name="keep_connections_on_old_proxy_summary">By default ClashFest closes active connections after a manual proxy switch so new traffic uses the selected proxy immediately. Enable this to keep running connections on the previous proxy — useful for long downloads, video streams, or game sessions you don\'t want to interrupt.</string>
     <string name="proxy_switch_selector_failed">Could not switch proxy. Existing connections were left untouched.</string>
     <string name="proxy_switch_close_connections_failed">Proxy switched, but active connections could not be closed.</string>
+    <string name="fingerprint_policy">Browser fingerprints</string>
+    <string name="fingerprint_policy_modern">Modern (recommended)</string>
+    <string name="fingerprint_policy_compatibility">Compatibility</string>
+    <string name="fingerprint_policy_effective">%1$s: %2$s</string>
     <string name="network_switch_reaction">React to network changes</string>
     <string name="reality_mlkem_policy">REALITY: ML-KEM key share</string>
     <string name="reality_mlkem_auto">Auto: learn per server (recommended)</string>

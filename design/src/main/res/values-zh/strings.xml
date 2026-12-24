@@ -913,6 +913,10 @@
     <string name="home_qr">二维码</string>
     <string name="keep_connections_on_old_proxy">切换后保留旧代理上的连接</string>
     <string name="keep_connections_on_old_proxy_summary">默认情况下,手动切换代理后 ClashFest 会关闭活动连接,使新流量立即走所选代理。开启此项可让正在进行的连接保留在旧代理上——适合不想中断的大文件下载、视频流或游戏会话。</string>
+    <string name="fingerprint_policy">浏览器指纹</string>
+    <string name="fingerprint_policy_modern">现代（推荐）</string>
+    <string name="fingerprint_policy_compatibility">兼容</string>
+    <string name="fingerprint_policy_effective">%1$s：%2$s</string>
     <string name="network_switch_reaction">响应网络切换</string>
     <string name="reality_mlkem_policy">REALITY：ML-KEM 密钥共享</string>
     <string name="reality_mlkem_auto">自动：按服务器学习（推荐）</string>
