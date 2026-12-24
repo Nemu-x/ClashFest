@@ -81,4 +81,9 @@ interface IClashManager {
      * as the core names them ("chrome 155, firefox 160"). Appended last: see above.
      */
     fun describeFingerprintPolicy(): String
+
+    /** The last connections that could not be opened, `FailedConnectionsSnapshot` as JSON. Appended last: see above. */
+    fun queryFailedConnections(): String
+
+    fun clearFailedConnections()
 }

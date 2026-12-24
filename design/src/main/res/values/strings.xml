@@ -381,6 +381,15 @@ Presets only change <b>where</b> files are downloaded from (CDN / host). It is s
     <string name="connections_filter_direct">Direct</string>
     <string name="connections_filter_proxy">Proxy</string>
     <string name="connections_filter_reject">Blocked</string>
+    <string name="connections_filter_failed">Failed</string>
+    <string name="connections_failed_empty">No failed connections. A connection appears here when its server or proxy could not be reached.</string>
+    <string name="connections_failed_clear">Clear</string>
+    <string name="connections_error_fmt">Error: %1$s</string>
+    <string name="connections_last_attempt_fmt">Last attempt: %1$s</string>
+    <plurals name="connections_failed_attempts">
+        <item quantity="one">%d attempt</item>
+        <item quantity="other">%d attempts</item>
+    </plurals>
     <string name="connections_close">Close connection</string>
     <string name="connections_close_all">Close all</string>
     <string name="connections_close_all_confirm">Close all live connections?</string>

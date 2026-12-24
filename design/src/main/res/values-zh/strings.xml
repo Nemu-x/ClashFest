@@ -789,6 +789,14 @@
     <string name="connections_filter_direct">直连</string>
     <string name="connections_filter_proxy">代理</string>
     <string name="connections_filter_reject">已拦截</string>
+    <string name="connections_filter_failed">失败</string>
+    <string name="connections_failed_empty">没有失败的连接。无法连接到服务器或代理时，连接会显示在这里。</string>
+    <string name="connections_failed_clear">清空</string>
+    <string name="connections_error_fmt">错误：%1$s</string>
+    <string name="connections_last_attempt_fmt">最近一次尝试：%1$s</string>
+    <plurals name="connections_failed_attempts">
+        <item quantity="other">%d 次尝试</item>
+    </plurals>
     <string name="connections_filter_tcp">TCP</string>
     <string name="connections_filter_udp">UDP</string>
     <string name="connections_host_fmt">主机:%1$s</string>
