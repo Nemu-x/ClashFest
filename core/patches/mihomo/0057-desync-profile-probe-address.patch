@@ -1,0 +1,231 @@
+ClashFest core patch 0057: the desync profile probe dials like a connection.
+After Citrus 2a564b1b (getmikan/Citrus #239, Nemu-x), adapted to 0020.
+
+The probe honours hosts, and for a voice peer with a known name it goes to the
+peer the application talks to instead of sending the name to the server.
+
+diff --git a/hub/route/desync_profile.go b/hub/route/desync_profile.go
+index f6696eed..fd9ddf74 100644
+--- a/hub/route/desync_profile.go
++++ b/hub/route/desync_profile.go
+@@ -128,6 +128,10 @@ func probeDesyncProfile(w http.ResponseWriter, r *http.Request) {
+ 			out.Code = "profile_unavailable"
+ 			return
+ 		}
++		if m.DstIP.Unmap() != target.Addr().Unmap() { // hosts changed since
++			out.Code = "endpoint_changed"
++			return
++		}
+ 		out.Route = desyncProfileKind(p, m)
+ 		if out.Route != "remote" {
+ 			out.Code = "reserve_" + out.Route
+@@ -139,7 +143,7 @@ func probeDesyncProfile(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 		defer desyncUDPProbeBusy.Store(false)
+ 		m.Type = C.INNER // synthetic discovery never enters application telemetry
+-		pc, err := p.ListenPacketContext(ctx, m)
++		pc, err := p.ListenPacketContext(ctx, m.Pure())
+ 		if err != nil {
+ 			out.Code = "reserve_socket"
+ 			return
+@@ -174,7 +178,7 @@ func probeDesyncProfile(w http.ResponseWriter, r *http.Request) {
+ 			return
+ 		}
+ 		one, cancel := context.WithTimeout(ctx, 6*time.Second)
+-		err = desyncProfileHTTPS(one, p, m, target)
++		err = desyncProfileHTTPS(one, p, m.Pure(), target)
+ 		cancel()
+ 		if err != nil {
+ 			out.Code = "reserve_https"
+diff --git a/hub/route/desync_profile_address_test.go b/hub/route/desync_profile_address_test.go
+new file mode 100644
+index 00000000..f90fda0a
+--- /dev/null
++++ b/hub/route/desync_profile_address_test.go
+@@ -0,0 +1,149 @@
++package route
++
++// Tests of the address the profile probe dials, after getmikan/Citrus 2a564b1b
++// (#239). The probe has to test what a connection of the application would do.
++
++import (
++	"context"
++	"errors"
++	"net/netip"
++	"strings"
++	"testing"
++
++	"github.com/metacubex/http/httptest"
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/component/resolver"
++	"github.com/metacubex/mihomo/component/trie"
++	C "github.com/metacubex/mihomo/constant"
++	R "github.com/metacubex/mihomo/rules"
++	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
++)
++
++type dialRecorder struct {
++	*reserveTestProxy
++	dialed *C.Metadata
++}
++
++func (p *dialRecorder) DialContext(_ context.Context, m *C.Metadata) (C.Conn, error) {
++	p.dialed = m.Clone()
++	return nil, errors.New("recorded")
++}
++
++func (p *dialRecorder) ListenPacketContext(_ context.Context, m *C.Metadata) (C.PacketConn, error) {
++	p.dialed = m.Clone()
++	return nil, errors.New("recorded")
++}
++
++// countingResolver gives another address at every lookup.
++type countingResolver struct {
++	resolver.Resolver
++	calls int
++}
++
++func (r *countingResolver) LookupIPv4(context.Context, string) ([]netip.Addr, error) {
++	r.calls++
++	return []netip.Addr{netip.AddrFrom4([4]byte{198, 51, 100, byte(r.calls)})}, nil
++}
++
++func (r *countingResolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, error) {
++	return r.LookupIPv4(ctx, host)
++}
++
++func (r *countingResolver) Invalid() bool { return true }
++
++// recordProfileProbe runs the probe of the named selector against the rules and
++// returns the metadata the reserve was dialed with.
++func recordProfileProbe(t *testing.T, name, body string, hosts map[string][]string, rules ...[3]string) (*C.Metadata, *countingResolver) {
++	t.Helper()
++	remote := &dialRecorder{reserveTestProxy: &reserveTestProxy{name: "server", kind: C.WireGuard, udp: true}}
++	direct := adapter.NewProxy(outbound.NewDirect())
++	group := &reserveTestProxy{name: name, kind: C.Selector, udp: true, leaf: direct}
++	dns, names := &countingResolver{}, trie.New[resolver.HostValue]()
++	for host, ips := range hosts {
++		value := resolver.HostValue{}
++		for _, ip := range ips {
++			value.IPs = append(value.IPs, netip.MustParseAddr(ip))
++		}
++		if err := names.Insert(host, value); err != nil {
++			t.Fatal(err)
++		}
++	}
++	var parsed []C.Rule
++	for _, r := range rules {
++		rule, err := R.ParseRule(r[0], r[1], r[2], nil, nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		parsed = append(parsed, rule)
++	}
++	oldProxies, oldRules, oldMode := tunnel.Proxies(), tunnel.Rules(), tunnel.Mode()
++	oldResolver, oldHosts := resolver.DefaultResolver, resolver.DefaultHosts
++	defer func() {
++		tunnel.UpdateProxies(oldProxies, nil)
++		tunnel.UpdateRules(oldRules, nil, nil)
++		tunnel.SetMode(oldMode)
++		resolver.DefaultResolver, resolver.DefaultHosts = oldResolver, oldHosts
++	}()
++	resolver.DefaultResolver, resolver.DefaultHosts = dns, resolver.NewHosts(names)
++	tunnel.UpdateProxies(map[string]C.Proxy{group.Name(): group, "server": remote, "DIRECT": direct}, nil)
++	tunnel.UpdateRules(parsed, nil, nil)
++	tunnel.SetMode(tunnel.Rule)
++	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
++	w := httptest.NewRecorder()
++	probeDesyncProfile(w, req.WithContext(context.WithValue(req.Context(), CtxKeyProxy, group)))
++	if remote.dialed == nil {
++		t.Fatalf("the reserve was not dialed: %s", w.Body.String())
++	}
++	return remote.dialed, dns
++}
++
++func TestDesyncProfileProbeDialsTheAddressOfTheRoute(t *testing.T) {
++	const host = "www.youtube.com"
++	t.Run("address rule", func(t *testing.T) {
++		m, dns := recordProfileProbe(t, "SLOTH-DESYNC-YOUTUBE", `{}`, nil,
++			[3]string{"IP-CIDR", "198.51.100.1/32", "server"}, [3]string{"MATCH", "", "DIRECT"})
++		if m.DstIP.String() != "198.51.100.1" || m.Host != host || dns.calls != 1 {
++			t.Fatalf("dialed %s / %s after %d lookups", m.Host, m.DstIP, dns.calls)
++		}
++	})
++	t.Run("name rule", func(t *testing.T) {
++		m, dns := recordProfileProbe(t, "SLOTH-DESYNC-YOUTUBE", `{}`, nil,
++			[3]string{"DOMAIN", host, "server"}, [3]string{"MATCH", "", "DIRECT"})
++		if m.Host != host || m.DstIP.IsValid() || dns.calls != 0 {
++			t.Fatalf("a name no rule had to resolve was resolved: %s after %d lookups", m.DstIP, dns.calls)
++		}
++	})
++	t.Run("hosts", func(t *testing.T) {
++		m, dns := recordProfileProbe(t, "SLOTH-DESYNC-YOUTUBE", `{}`, map[string][]string{host: {"203.0.113.1"}},
++			[3]string{"IP-CIDR", "203.0.113.0/24", "server"}, [3]string{"MATCH", "", "DIRECT"})
++		if m.RemoteAddress() != "203.0.113.1:443" || dns.calls != 0 {
++			t.Fatalf("dialed %s, a connection goes to the address in hosts", m.RemoteAddress())
++		}
++	})
++}
++
++// The probe of a voice peer goes to the peer the application talks to, also
++// when the core knows a name for it.
++func TestDesyncProfileProbeUDPKeepsThePeer(t *testing.T) {
++	const peer = "104.29.2.9:50003"
++	target := netip.MustParseAddrPort(peer)
++	tracker := &observedDiscordTracker{info: &statistic.TrackerInfo{Metadata: &C.Metadata{
++		NetWork: C.UDP, Type: C.TUN, Process: "Discord.exe", Host: "voice.example.com", DNSMode: C.DNSMapping,
++		DstIP: target.Addr(), DstPort: target.Port()}, Chain: C.Chain{"profile"}}}
++	statistic.DefaultManager.Join(tracker)
++	defer statistic.DefaultManager.Leave(tracker)
++	for name, hosts := range map[string]map[string][]string{
++		"mapped name": nil,
++		"hosts":       {"voice.example.com": {"198.51.100.7", "104.29.2.9"}},
++	} {
++		t.Run(name, func(t *testing.T) {
++			m, _ := recordProfileProbe(t, "SLOTH-DESYNC-DISCORD-UDP", `{"target":"`+peer+`"}`, hosts,
++				[3]string{"IP-CIDR", "104.29.2.9/32", "server"}, [3]string{"MATCH", "", "DIRECT"})
++			if m.RemoteAddress() != peer {
++				t.Fatalf("dialed %s", m.RemoteAddress())
++			}
++		})
++	}
++}
+diff --git a/tunnel/desync_profile.go b/tunnel/desync_profile.go
+index 48916fad..84036587 100644
+--- a/tunnel/desync_profile.go
++++ b/tunnel/desync_profile.go
+@@ -6,6 +6,8 @@ import (
+ 
+ 	"github.com/metacubex/mihomo/component/resolver"
+ 	C "github.com/metacubex/mihomo/constant"
++
++	"golang.org/x/exp/slices"
+ )
+ 
+ func desyncOverlayRoute(name string) bool {
+@@ -17,10 +19,23 @@ func desyncOverlayRoute(name string) bool {
+ // nested PASS and corporate/inbound rules keep the normal matcher semantics.
+ // The caller supplies synthetic service metadata or a copy of observed UDP
+ // metadata. Never look up the probe socket's own process as the application.
++//
++// metadata is changed as that of a connection is (address, rematch); dial the
++// returned proxy with its Pure(), so that the probe goes to the address the
++// rules matched and, as a connection does, to the address given in hosts.
+ func ResolveDesyncProfile(ctx context.Context, metadata *C.Metadata) (C.Proxy, error) {
+ 	if Mode() != Rule || metadata.SpecialProxy != "" {
+ 		return nil, fmt.Errorf("profile reserve requires rule mode")
+ 	}
++	if node, ok := resolver.DefaultHosts.Search(metadata.Host, false); ok {
++		// an open connection already has one of the addresses
++		if !slices.Contains(node.IPs, metadata.DstIP) {
++			metadata.DstIP, _ = node.RandIP()
++		}
++		if metadata.NetWork == C.TCP && !resolver.IsFakeIP(metadata.DstIP) {
++			metadata.DNSMode = C.DNSHosts // as handleTCPConn dials it
++		}
++	}
+ 	helper := C.RuleMatchHelper{
+ 		ResolveIP: func() {
+ 			if metadata.Host != "" && !metadata.Resolved() && ctx.Err() == nil {

@@ -735,7 +735,7 @@ index 64e4def0..ed321df4 100644
  
  	return urlTest, nil
 diff --git a/adapter/provider/provider.go b/adapter/provider/provider.go
-index 2ebd8d47..b49d5757 100644
+index fa7d56bc..00762d02 100644
 --- a/adapter/provider/provider.go
 +++ b/adapter/provider/provider.go
 @@ -1,6 +1,7 @@
@@ -746,7 +746,7 @@ index 2ebd8d47..b49d5757 100644
  	"encoding/json"
  	"errors"
  	"fmt"
-@@ -93,6 +94,12 @@ func (bp *baseProvider) Touch() {
+@@ -92,6 +93,12 @@ func (bp *baseProvider) Touch() {
  	bp.healthCheck.touch()
  }
  

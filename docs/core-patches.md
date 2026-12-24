@@ -911,6 +911,11 @@ The two spellings do not mix; compact zones on an inbound are refused.
 Origin: Prizrak-Core v1.19.34-r4 (586bc431, eb5b04df). Tests: `transport/finalmask/xdns`,
 `transport/finalmask/option`. Delete with 0041.
 
+Known limit (tested 2026-12-24 against Xray 26.3.27 and 26.9.9): this form does not work with the one
+transport the UDP masks run on here. It carries at most 223 bytes a packet, less with a long domain, and
+QUIC (xhttp h3) starts with 1280. It was made for mKCP. Use the structured `xdns` options, which work
+(Xray 26.11.9).
+
 ### 0043 TLS: `firefox156` / `firefox160`
 
 Firefox 156 and 160 send the same fresh ClientHello: Firefox 148 without the ECDSA CBC suites and the
@@ -973,7 +978,8 @@ After getmikan/Citrus #228 and SlothClash; own code. Tests: `component/tls`; eng
 ### 0046 `geox-sha256`
 
 Optional SHA-256 pins for `geoip`, `geosite`, `mmdb`, `asn`. A download that does not match is refused
-and the file on disk stays. A file that is already there is not checked against the pin.
+and the file on disk stays. A file that is already there is checked too when it has a pin: one that
+does not match is downloaded again.
 
 Origin: SlothClash 0027, after Citrus 395e8d4b and 85e07053. Tests: `component/geodata`, `config`.
 
@@ -1014,8 +1020,16 @@ and have nothing to do with `health-check.url`. The refresh goes through the sam
 (`proxy:` or the rules). The app's own provider refresh at import (`cfa/native/config.fetchProviders`)
 follows the list as well, and writes a file only when the download is complete.
 
-A mirror that answers 200 with something else counts as an answer; the content fails to parse and the cache
-stays. Origin: legiz-ru/Prizrak-Core 63de05b7 and e10c5622 (GPL-3.0). Tests: `component/resource`,
+At most 8 addresses and three timeouts in all. `Authorization` and `Cookie` headers go to the host of `url`
+only. An HTML page (a block or login page with status 200) is a failure when there is another address; other
+wrong content fails to parse and the cache stays.
+
+Download errors of every provider, with or without `fallback-urls`, name only the scheme and host of an
+address: a subscription token in the path or query no longer reaches the log, the API answer or the app
+(`resource.RedactURLs`; the app's own subscription fetch uses it too).
+
+Origin: legiz-ru/Prizrak-Core 63de05b7 and e10c5622 (GPL-3.0); limits, header rule, HTML check and the
+redaction from Citrus 877f6abe and c13727e8 (getmikan). Tests: `component/resource`,
 `adapter/provider`, `rules/provider`; engine oracle.
 
 ### 0052 `min-bytes` and `stall` for url-test and fallback
@@ -1041,9 +1055,12 @@ options follow Rerowros/veles 02c91175 (GPL-3.0), which tests every member. Test
 
 ### 0053 `/connections/failed`
 
-`GET` returns the last 128 distinct connections whose dial failed (`total`, `connections[]` with
-`metadata`, `chains`, `rule`, `error`, `count`), `DELETE` clears them; the app reads the same list through the
-bridge. In memory only. Inbound users are left out and URLs inside an error are cut to scheme and host.
+`GET` returns the last 128 distinct connections whose dial failed, the oldest first (`failedTotal`, `connections[]` with
+`metadata`, `start`, `chains`, `providerChains`, `rule`, `rulePayload`, `error`, `durationMs`, `count`);
+`?limit=n` keeps the newest n and `DELETE` clears them. The names are those of Citrus 7eeb44fa; `count` and the
+process in `metadata` are ours. Unlike Citrus the list is always on and there is no `failed-connections` key.
+The app reads the same list through the bridge. In memory only. Inbound users are left out, URLs inside an
+error are cut to scheme and host, and passwords, keys and UUIDs in it are masked.
 After veles `tunnel/statistic/failed.go` (GPL-3.0); own code. Tests: `tunnel/statistic`, `hub/route`.
 
 ### 0054 Geodata downloads through the app
@@ -1054,6 +1071,33 @@ cancellation. The APK carries no database, so this is how one arrives when a rul
 data is checked (0046, format) before it replaces the file, and the replacement is a rename. Without
 SetFetcher the engine downloads as before. Tests: `component/geodata`, `component/updater`,
 `cfa/native/geofetch`.
+
+### 0055 Request headers for the origin only
+
+`HttpRequest(..., WithOriginOnlyHeaders(names...))` drops the named headers when a redirect leaves the
+host of the request; net/http does that for credentials only. The app uses it for
+`X-Client-Fingerprint-Policy` on subscription fetches, so a third-party host never sees it.
+
+Origin: own. Tests: `component/http`.
+
+### 0056 Desync: stable-binding keeps UDP to several peers
+
+A session with `udp.stable-binding` (0019) could write to the peer of its first datagram only.
+Datagrams to another peer, a discovery request with a new SSRC and everything past the limits
+(64 sockets, 8 members) were lost; past 256 sessions the dial failed. The shared socket now carries
+its voice association only, and the rest goes through a socket of the session's own that closes with
+it. A new SSRC keeps the port unless other sessions use the socket. The `binding` diagnostics gain
+`ownSockets` and `fallbacks`. Sharing still applies to `Discord.exe` only, so Android is unaffected.
+
+Origin: Citrus 2d33a5d1 (getmikan/Citrus #239). Tests: `adapter/outbound`.
+
+### 0057 Desync: the profile probe dials like a connection
+
+The probe of 0020 ignored `hosts`, and for a voice peer with a known name it sent the name to the
+server instead of the peer's address. It now dials what a connection of the application would.
+
+Origin: Citrus 2a564b1b (getmikan/Citrus #239). Its main defect, dialing with metadata from before
+the route was chosen, never existed here. Tests: `hub/route`.
 
 ### Looked at and left out (2026-12-24)
 
@@ -1121,7 +1165,7 @@ The only client option beta.4 adds is `fragment-opts` on VLESS, Trojan and AnyTL
 meaning of core patch 0033 (`site-fragment`); the rest of its changes is server-side. The fixtures
 that did not change keep the beta.3 commit b0f91a16 in their headers.
 
-164 cases: 159 `accept`, 4 `unsupported`, 1 `deferred` (with mihomo v1.19.36 and the series up to 0054).
+164 cases: 159 `accept`, 4 `unsupported`, 1 `deferred` (with mihomo v1.19.36 and the series up to 0057).
 Every fixture header names the tag commit b0f91a16; the examples there are the same as at the release
 candidate 22da58f1 the suite was first synced to (same counts). `config-tun` now carries the TUN
 `dns-mode` and Windows forwarding comments of that version (comments only, no new key).

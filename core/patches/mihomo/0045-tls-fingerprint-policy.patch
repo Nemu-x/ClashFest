@@ -397,6 +397,37 @@ index 841906a8..3164da75 100644
  				pqHello = nil
  				continue
  			}
+diff --git a/component/tls/reality_mlkem_fingerprint_test.go b/component/tls/reality_mlkem_fingerprint_test.go
+index c6f0876d..87665d7b 100644
+--- a/component/tls/reality_mlkem_fingerprint_test.go
++++ b/component/tls/reality_mlkem_fingerprint_test.go
+@@ -33,12 +33,24 @@ func TestFingerprintSupportsX25519MLKEM768(t *testing.T) {
+ 
+ // sameHelloShape reports whether two ClientHellos come from the same parrot:
+ // the same cipher suites in the same order and the same extension set, GREASE
+-// values aside (chrome shuffles its extensions).
++// values aside (chrome shuffles its extensions). Padding does not count: it is
++// there or not depending on the random length of the GREASE ECH payload.
+ func sameHelloShape(t *testing.T, a, b []byte) bool {
+ 	t.Helper()
+ 	pa, pb := parseClientHello(t, a), parseClientHello(t, b)
+ 	return equalUint16s(ungreaseSuites(pa.cipherSuites), ungreaseSuites(pb.cipherSuites)) &&
+-		equalUint16s(sortedIDs(pa.extensionIDs), sortedIDs(pb.extensionIDs))
++		equalUint16s(sortedIDs(withoutPadding(pa.extensionIDs)), sortedIDs(withoutPadding(pb.extensionIDs)))
++}
++
++func withoutPadding(ids []uint16) []uint16 {
++	const padding = 21
++	out := make([]uint16, 0, len(ids))
++	for _, id := range ids {
++		if id != padding {
++			out = append(out, id)
++		}
++	}
++	return out
+ }
+ 
+ // The mlkem-client-fingerprint goes on the wire for a hybrid handshake (forced
 diff --git a/component/tls/utls.go b/component/tls/utls.go
 index aa2e6de5..a37c8454 100644
 --- a/component/tls/utls.go

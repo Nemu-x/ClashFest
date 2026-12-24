@@ -215,6 +215,7 @@ val goTestNativeSnapshot by tasks.registering(Exec::class) {
         "github.com/metacubex/mihomo/component/sniffer",
         "github.com/metacubex/mihomo/component/powersave",
         "github.com/metacubex/mihomo/component/geodata",
+        "github.com/metacubex/mihomo/component/http",
         "github.com/metacubex/mihomo/component/updater",
         "github.com/metacubex/mihomo/component/resource",
         "github.com/metacubex/mihomo/common/net",

@@ -1,0 +1,134 @@
+ClashFest core patch 0055: request headers for the origin only.
+
+HttpRequest(..., WithOriginOnlyHeaders(names...)) drops the named headers when
+a redirect leaves the host of the request. net/http does that for credentials
+only. The app uses it for X-Client-Fingerprint-Policy on subscription fetches.
+
+diff --git a/component/http/http.go b/component/http/http.go
+index af6ffeaa..3a7f4cbf 100644
+--- a/component/http/http.go
++++ b/component/http/http.go
+@@ -2,6 +2,7 @@ package http
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"io"
+ 	"net"
+ 	URL "net/url"
+@@ -86,7 +87,7 @@ func HttpRequest(ctx context.Context, url, method string, header map[string][]st
+ 		TLSClientConfig: tlsConfig,
+ 	}
+ 
+-	client := http.Client{Transport: transport}
++	client := http.Client{Transport: transport, CheckRedirect: opt.checkRedirect()}
+ 	return client.Do(req)
+ }
+ 
+@@ -96,6 +97,25 @@ type option struct {
+ 	specialProxy string
+ 	dialer       C.Dialer
+ 	caOption     ca.Option
++	originOnly   []string // ClashFest core patch 0055
++}
++
++// checkRedirect is nil, net/http's own policy, without WithOriginOnlyHeaders.
++func (o *option) checkRedirect() func(req *http.Request, via []*http.Request) error {
++	if len(o.originOnly) == 0 {
++		return nil
++	}
++	return func(req *http.Request, via []*http.Request) error {
++		if len(via) >= 10 { // net/http's default limit
++			return errors.New("stopped after 10 redirects")
++		}
++		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
++			for _, name := range o.originOnly {
++				req.Header.Del(name)
++			}
++		}
++		return nil
++	}
+ }
+ 
+ func WithSpecialProxy(name string) Option {
+@@ -115,3 +135,12 @@ func WithCAOption(caOption ca.Option) Option {
+ 		opt.caOption = caOption
+ 	}
+ }
++
++// WithOriginOnlyHeaders keeps the named request headers from a redirect to
++// another host; net/http drops only the credentials there. ClashFest core
++// patch 0055.
++func WithOriginOnlyHeaders(names ...string) Option {
++	return func(opt *option) {
++		opt.originOnly = names
++	}
++}
+diff --git a/component/http/http_redirect_test.go b/component/http/http_redirect_test.go
+new file mode 100644
+index 00000000..809d7ef7
+--- /dev/null
++++ b/component/http/http_redirect_test.go
+@@ -0,0 +1,62 @@
++package http
++
++import (
++	"context"
++	stdhttp "net/http"
++	"net/http/httptest"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/dialer"
++
++	"github.com/stretchr/testify/require"
++)
++
++// ClashFest core patch 0055.
++func TestOriginOnlyHeadersStayWithTheOrigin(t *testing.T) {
++	const policy, device = "X-Client-Fingerprint-Policy", "X-Hwid"
++	seen := map[string]stdhttp.Header{}
++	other := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
++		seen["other"+r.URL.Path] = r.Header.Clone()
++		if r.URL.Path == "/hop" {
++			stdhttp.Redirect(w, r, "/end", stdhttp.StatusFound)
++		}
++	}))
++	defer other.Close()
++	origin := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
++		seen["origin"+r.URL.Path] = r.Header.Clone()
++		switch r.URL.Path {
++		case "/away":
++			stdhttp.Redirect(w, r, other.URL+"/hop", stdhttp.StatusFound)
++		case "/home":
++			stdhttp.Redirect(w, r, "/end", stdhttp.StatusFound)
++		case "/loop":
++			stdhttp.Redirect(w, r, "/loop", stdhttp.StatusFound)
++		}
++	}))
++	defer origin.Close()
++
++	get := func(path string, options ...Option) error {
++		response, err := HttpRequest(context.Background(), origin.URL+path, stdhttp.MethodGet,
++			map[string][]string{policy: {"modern"}, device: {"id"}}, nil,
++			append(options, WithDialer(dialer.NewDialer()))...)
++		if err == nil {
++			_ = response.Body.Close()
++		}
++		return err
++	}
++
++	require.NoError(t, get("/away", WithOriginOnlyHeaders(policy)))
++	require.Equal(t, "modern", seen["origin/away"].Get(policy))
++	for _, hop := range []string{"other/hop", "other/end"} {
++		require.NotNil(t, seen[hop])
++		require.Empty(t, seen[hop].Get(policy), hop)
++		require.Equal(t, "id", seen[hop].Get(device), hop)
++	}
++
++	require.NoError(t, get("/home", WithOriginOnlyHeaders(policy)))
++	require.Equal(t, "modern", seen["origin/end"].Get(policy))
++	require.Error(t, get("/loop", WithOriginOnlyHeaders(policy)))
++
++	require.NoError(t, get("/away"))
++	require.Equal(t, "modern", seen["other/end"].Get(policy), "without the option nothing changes")
++}
