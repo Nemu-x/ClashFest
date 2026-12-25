@@ -9,6 +9,8 @@ import (
 
 	"cfa/native/app"
 	"cfa/native/tunnel"
+
+	"github.com/metacubex/mihomo/component/powersave"
 )
 
 //export queryTunnelState
@@ -256,8 +258,11 @@ func updateProvider(completable unsafe.Pointer, pType C.c_string, name C.c_strin
 	}(C.GoString(pType), C.GoString(name))
 }
 
-//export suspend
-func suspend(suspended C.int) {
-	defer guard("suspend")()
-	tunnel.Suspend(suspended != 0)
+// setPowerMode tells the core's periodic work what the device is doing (core patch 0044):
+// 0 active, 1 background, 2 idle. Traffic is the same in every mode.
+//
+//export setPowerMode
+func setPowerMode(mode C.int) {
+	defer guard("setPowerMode")()
+	powersave.Set(powersave.Mode(mode))
 }

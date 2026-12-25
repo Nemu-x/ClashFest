@@ -42,11 +42,10 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeForceGc(JNIEnv *env, jobjec
 }
 
 JNIEXPORT void JNICALL
-Java_com_github_kr328_clash_core_bridge_Bridge_nativeSuspend(JNIEnv *env, jobject thiz,
-                                                             jboolean suspended) {
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeSetPowerMode(JNIEnv *env, jobject thiz, jint mode) {
     TRACE_METHOD();
 
-    suspend((int) suspended);
+    setPowerMode(mode);
 }
 
 JNIEXPORT jstring JNICALL

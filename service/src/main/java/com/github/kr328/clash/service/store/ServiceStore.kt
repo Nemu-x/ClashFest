@@ -236,6 +236,12 @@ class ServiceStore(context: Context) {
         values = FingerprintPolicy.values()
     )
 
+    /** Slow down the core's periodic checks while the screen is off or the device dozes (patch 0044). */
+    var powerSave by store.boolean(
+        key = "power_save",
+        defaultValue = true
+    )
+
     private var realityPolicyMigrated by store.boolean(
         key = "reality_mlkem_policy_migrated",
         defaultValue = false

@@ -540,6 +540,8 @@
     <string name="fingerprint_policy_modern">Современные (рекомендуется)</string>
     <string name="fingerprint_policy_compatibility">Совместимость</string>
     <string name="fingerprint_policy_effective">%1$s: %2$s</string>
+    <string name="power_save">Экономия энергии при выключенном экране</string>
+    <string name="power_save_summary">При выключенном экране серверы проверяются реже, а пока устройство спит, не проверяются совсем. Соединения не затрагиваются, просроченные проверки выполняются при включении экрана.</string>
     <string name="network_switch_reaction">Реагировать на смену сети</string>
     <string name="reality_mlkem_policy">REALITY: key share ML-KEM</string>
     <string name="reality_mlkem_auto">Авто: подбирать по серверу (рекомендуется)</string>

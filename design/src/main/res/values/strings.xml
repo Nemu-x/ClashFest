@@ -687,6 +687,8 @@ Presets only change <b>where</b> files are downloaded from (CDN / host). It is s
     <string name="fingerprint_policy_modern">Modern (recommended)</string>
     <string name="fingerprint_policy_compatibility">Compatibility</string>
     <string name="fingerprint_policy_effective">%1$s: %2$s</string>
+    <string name="power_save">Save power with the screen off</string>
+    <string name="power_save_summary">Health checks of servers run less often while the screen is off and stop while the device sleeps. Connections are not touched, and overdue checks run when you turn the screen on.</string>
     <string name="network_switch_reaction">React to network changes</string>
     <string name="reality_mlkem_policy">REALITY: ML-KEM key share</string>
     <string name="reality_mlkem_auto">Auto: learn per server (recommended)</string>
