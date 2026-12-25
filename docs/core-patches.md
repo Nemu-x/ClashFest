@@ -911,10 +911,7 @@ The two spellings do not mix; compact zones on an inbound are refused.
 Origin: Prizrak-Core v1.19.34-r4 (586bc431, eb5b04df). Tests: `transport/finalmask/xdns`,
 `transport/finalmask/option`. Delete with 0041.
 
-Known limit (tested 2026-12-24 against Xray 26.3.27 and 26.9.9): this form does not work with the one
-transport the UDP masks run on here. It carries at most 223 bytes a packet, less with a long domain, and
-QUIC (xhttp h3) starts with 1280. It was made for mKCP. Use the structured `xdns` options, which work
-(Xray 26.11.9).
+Superseded by 0060: the compact form is refused, its wire is gone.
 
 ### 0043 TLS: `firefox156` / `firefox160`
 
@@ -1127,6 +1124,40 @@ The library's `controller` package, whose waiting also changed, is not used here
 the core's fallback groups.
 
 Origin: Citrus 886b6c7b (getmikan/Citrus #248). Tests: `adapter/outbound`, `cfa/native/desync`.
+
+### 0059 finalmask: lengths, bounds and lifetimes
+
+Follow-up to 0041. Every UDP mask returns a datagram within the reader's buffer, and the chain checks it
+once more; a datagram a mask cannot read is dropped with a warning. `header-custom` and `noise` remember
+4096 peers at most, each with its own lock in `noise`. `Close` and deadlines end every wait (exchanges,
+delays, resolver dials), and a failed read or answer concerns one datagram, not the connection.
+
+- `header-custom`: operations, arguments, variables and sizes are checked when the config is read. The
+  length of `slice`, `pad` and `truncate` has to be written as a number.
+- `udphop`: `intervalRemote` without `intervalLocal` changes the remote on the socket it has; the socket
+  comes from the proxy's `ListenPacket`, so `protect()` applies. Xray's `remoteIPs` is read as `remote-ips`.
+- `xdns`: a client whose answers cannot hold a QUIC packet (1200 bytes) is unusable as in 0041, and the
+  error names `edns0: 4096` or the record type. New option `alphabet`.
+
+Not covered: `xmc` with Xray 26.12.22 (works with 26.9.9 to 26.11.9).
+
+Origin: getmikan/Citrus 0409af6b (feat/finalmask), adapted; the check around the chain is ours. Tests:
+`transport/finalmask/...` (fuzz targets in `xdns` and `option`), `adapter`, `adapter/outbound`; against a
+real server `XRAY_BIN=... go test ./adapter -run TestXrayFinalMask`. Delete with 0041.
+
+### 0060 finalmask: the compact xdns names the structured form
+
+The compact spelling (0042) belongs to the first Xray xdns, which carries a packet whole in one query
+name: 223 bytes at most. QUIC, all that runs on the UDP masks here, needs 1200, so such a proxy never
+connected. It now loads with a warning and every dial fails with the structured form to write instead,
+made from its own entries:
+
+    domains: [{names: ["t.example.com"], types: [28], edns0: 4096}], resolvers: [{addrs: ["udp://1.1.1.1:53"]}]
+
+The server has to run the current xdns too (checked with Xray 26.10.29, 26.11.9, 26.12.22). The
+structured form is unchanged; the wire code of 0042 is removed. Tests: `transport/finalmask/xdns`,
+`transport/finalmask/option`, `adapter`, `config`. Delete with 0041.
+
 
 ### Looked at and left out (2026-12-24)
 
