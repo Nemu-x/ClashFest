@@ -1,6 +1,7 @@
 package com.github.kr328.clash.service.util
 
 import com.github.kr328.clash.service.model.GeoDataSourcePreset
+import com.github.kr328.clash.service.store.ServiceStore
 
 data class GeoDataUrls(
     val geoIp: String,
@@ -41,6 +42,29 @@ object GeoDataSources {
         GeoDataSourcePreset.CnFriendly -> cnFriendly
         GeoDataSourcePreset.RuFriendly -> ruFriendly
         GeoDataSourcePreset.Custom -> global
+    }
+
+    /** The source chosen in the settings; a custom URL on an untrusted host is replaced. */
+    fun of(store: ServiceStore): GeoDataUrls = trusted(
+        resolve(
+            preset = store.geoDataSourcePreset,
+            customGeoIp = store.geoDataCustomGeoIp,
+            customGeoSite = store.geoDataCustomGeoSite,
+            customMmdb = store.geoDataCustomMmdb,
+            customAsn = store.geoDataCustomAsn,
+        ),
+    )
+
+    internal fun trusted(urls: GeoDataUrls): GeoDataUrls {
+        fun check(url: String, kind: GeoMirrors.GeoKind) =
+            url.takeIf(GeoMirrors::isTrusted) ?: GeoMirrors.primaryFor(kind)
+
+        return GeoDataUrls(
+            geoIp = check(urls.geoIp, GeoMirrors.GeoKind.GeoIp),
+            geoSite = check(urls.geoSite, GeoMirrors.GeoKind.GeoSite),
+            mmdb = check(urls.mmdb, GeoMirrors.GeoKind.GeoIpMmdb),
+            asn = check(urls.asn, GeoMirrors.GeoKind.GeoIpAsn),
+        )
     }
 
     fun resolve(

@@ -36,6 +36,8 @@ object ProxyHardener {
      *        is pinned to the user's port and gated by a stable credential instead of being turned
      *        off. Everything else (loopback bind, allow-lan off, controller clamping) still applies,
      *        so the listener is reachable from this device only and still requires auth.
+     * @param geoUrls the geodata source the user chose. The session override wins over the profile,
+     *        so without it every source would download from the default mirror.
      * @return true if [configuration] was mutated.
      */
     fun applyTo(
@@ -43,11 +45,12 @@ object ProxyHardener {
         mode: ProxyHardeningMode,
         seedGeoMirrors: Boolean,
         localProxy: LocalProxySettings? = null,
+        geoUrls: GeoDataUrls? = null,
     ): Boolean {
         var changed = false
 
         if (seedGeoMirrors) {
-            changed = ensureGeoMirrors(configuration) || changed
+            changed = ensureGeoMirrors(configuration, geoUrls) || changed
         }
 
         val local = localProxy?.takeIf { it.enabled && it.port in 1..65535 }
@@ -150,29 +153,23 @@ object ProxyHardener {
         return changed
     }
 
-    private fun ensureGeoMirrors(configuration: ConfigurationOverride): Boolean {
-        var changed = false
+    private fun ensureGeoMirrors(configuration: ConfigurationOverride, chosen: GeoDataUrls?): Boolean {
         val geo = configuration.geoxurl
 
-        // Allowlist (fail-closed): seed when absent, and rewrite any host that
-        // is not a trusted mirror to the trusted primary.
-        if (geo.geoip.isNullOrBlank() || !GeoMirrors.isTrusted(geo.geoip)) {
-            geo.geoip = GeoMirrors.primaryGeoIpDat()
-            changed = true
-        }
-        if (geo.geosite.isNullOrBlank() || !GeoMirrors.isTrusted(geo.geosite)) {
-            geo.geosite = GeoMirrors.primaryGeoSiteDat()
-            changed = true
-        }
-        if (geo.mmdb.isNullOrBlank() || !GeoMirrors.isTrusted(geo.mmdb)) {
-            geo.mmdb = GeoMirrors.primaryGeoIpMmdb()
-            changed = true
-        }
+        // Allowlist (fail-closed): the chosen source, or what is there already, if its host is a
+        // trusted mirror; the trusted primary otherwise.
+        fun pick(chosen: String?, current: String?, primary: String): String =
+            (chosen ?: current)?.takeIf(GeoMirrors::isTrusted) ?: primary
 
-        if (changed) {
-            Log.i("ProxyHardener: seeded default geox-url mirrors")
-        }
+        val geoIp = pick(chosen?.geoIp, geo.geoip, GeoMirrors.primaryGeoIpDat())
+        val geoSite = pick(chosen?.geoSite, geo.geosite, GeoMirrors.primaryGeoSiteDat())
+        val mmdb = pick(chosen?.mmdb, geo.mmdb, GeoMirrors.primaryGeoIpMmdb())
+        if (geoIp == geo.geoip && geoSite == geo.geosite && mmdb == geo.mmdb) return false
 
-        return changed
+        geo.geoip = geoIp
+        geo.geosite = geoSite
+        geo.mmdb = mmdb
+        Log.i("ProxyHardener: set geox-url mirrors")
+        return true
     }
 }

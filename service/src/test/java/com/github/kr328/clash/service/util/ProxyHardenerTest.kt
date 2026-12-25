@@ -1,6 +1,7 @@
 package com.github.kr328.clash.service.util
 
 import com.github.kr328.clash.core.model.ConfigurationOverride
+import com.github.kr328.clash.service.model.GeoDataSourcePreset
 import com.github.kr328.clash.service.model.ProxyHardeningMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,6 +56,33 @@ class ProxyHardenerTest {
         val changed = ProxyHardener.applyTo(config, ProxyHardeningMode.Off, seedGeoMirrors = true)
 
         assertFalse(changed)
+    }
+
+    @Test
+    fun geoSeed_takesTheChosenSource_alsoAfterAnotherWasSet() {
+        val config = ConfigurationOverride()
+        for (preset in listOf(GeoDataSourcePreset.CnFriendly, GeoDataSourcePreset.RuFriendly)) {
+            val chosen = GeoDataSources.defaults(preset)
+
+            assertTrue(ProxyHardener.applyTo(config, ProxyHardeningMode.Off, seedGeoMirrors = true, geoUrls = chosen))
+
+            assertEquals(chosen.geoIp, config.geoxurl.geoip)
+            assertEquals(chosen.geoSite, config.geoxurl.geosite)
+            assertEquals(chosen.mmdb, config.geoxurl.mmdb)
+            assertFalse(ProxyHardener.applyTo(config, ProxyHardeningMode.Off, seedGeoMirrors = true, geoUrls = chosen))
+        }
+    }
+
+    @Test
+    fun geoSeed_customSourceOnAnUntrustedHost_isReplaced() {
+        val config = ConfigurationOverride()
+        val chosen = GeoDataSources.defaults(GeoDataSourcePreset.Global).copy(geoSite = "https://evil.example.com/geosite.dat")
+        assertEquals(chosen.copy(geoSite = GeoMirrors.primaryGeoSiteDat()), GeoDataSources.trusted(chosen))
+
+        ProxyHardener.applyTo(config, ProxyHardeningMode.Off, seedGeoMirrors = true, geoUrls = chosen)
+
+        assertEquals(GeoMirrors.primaryGeoSiteDat(), config.geoxurl.geosite)
+        assertEquals(chosen.geoIp, config.geoxurl.geoip)
     }
 
     // -- mode dispatch ---------------------------------------------------

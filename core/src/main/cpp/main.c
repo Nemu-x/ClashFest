@@ -58,10 +58,15 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryTunnelState(JNIEnv *en
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_github_kr328_clash_core_bridge_Bridge_nativeUpdateGeoDatabases(JNIEnv *env, jobject thiz) {
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeUpdateGeoDatabases(JNIEnv *env, jobject thiz,
+                                                                          jstring geoIp, jstring geoSite,
+                                                                          jstring mmdb) {
     TRACE_METHOD();
 
-    scoped_string response = updateGeoDatabases();
+    scoped_string _geoIp = get_string(geoIp);
+    scoped_string _geoSite = get_string(geoSite);
+    scoped_string _mmdb = get_string(mmdb);
+    scoped_string response = updateGeoDatabases(_geoIp, _geoSite, _mmdb);
 
     return new_string(response);
 }

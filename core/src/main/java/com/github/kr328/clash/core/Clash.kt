@@ -36,9 +36,9 @@ object Clash {
         Bridge.nativeForceGc()
     }
 
-    /** Download fresh GeoIP/GeoSite databases. Returns null on success, or the engine error. */
-    fun updateGeoDatabases(): String? =
-        Bridge.nativeUpdateGeoDatabases()?.takeIf { it.isNotBlank() }
+    /** Download fresh GeoIP/GeoSite databases from these URLs. Returns null on success, or the engine error. */
+    fun updateGeoDatabases(geoIp: String, geoSite: String, mmdb: String): String? =
+        Bridge.nativeUpdateGeoDatabases(geoIp, geoSite, mmdb)?.takeIf { it.isNotBlank() }
 
     /** The geodata download in progress, null when there is none. */
     fun queryGeoDownload(): GeoDownload? =

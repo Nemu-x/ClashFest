@@ -14,6 +14,7 @@ import com.github.kr328.clash.service.remote.IClashManager
 import com.github.kr328.clash.service.remote.ILogObserver
 import com.github.kr328.clash.service.remote.IProxyDelayObserver
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.GeoDataSources
 import com.github.kr328.clash.service.util.ProxyHardener
 import com.github.kr328.clash.service.util.sendBroadcastSelf
 import com.github.kr328.clash.service.util.sendOverrideChanged
@@ -178,6 +179,7 @@ class ClashManager(private val context: Context) : IClashManager,
                 configuration = configuration,
                 mode = store.proxyHardeningMode,
                 seedGeoMirrors = store.seedDefaultGeoMirrors,
+                geoUrls = GeoDataSources.of(store),
             )
         }
         Clash.patchOverride(slot, configuration)
@@ -237,7 +239,10 @@ class ClashManager(private val context: Context) : IClashManager,
     }
 
     override suspend fun updateGeoDatabases(): String? =
-        withContext(Dispatchers.IO) { Clash.updateGeoDatabases() }
+        withContext(Dispatchers.IO) {
+            val urls = GeoDataSources.of(store)
+            Clash.updateGeoDatabases(urls.geoIp, urls.geoSite, urls.mmdb)
+        }
 
     override fun setLogObserver(observer: ILogObserver?) {
         synchronized(this) {

@@ -17,6 +17,7 @@ import com.github.kr328.clash.service.util.DesyncProfileConfig
 import com.github.kr328.clash.service.util.ProfileOverlay
 import com.github.kr328.clash.service.util.ProxyDialerYamlEdit
 import com.github.kr328.clash.service.util.ProxyGroupsYamlEdit
+import com.github.kr328.clash.service.util.GeoDataSources
 import com.github.kr328.clash.service.util.ProxyHardener
 import com.github.kr328.clash.service.util.RuntimeSocksAuth
 import com.github.kr328.clash.service.util.GeoDataErrors
@@ -136,6 +137,7 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                         mode = store.proxyHardeningMode,
                         seedGeoMirrors = store.seedDefaultGeoMirrors,
                         localProxy = localProxySettings(),
+                        geoUrls = GeoDataSources.of(store),
                     )
                     // Desync only: the profile has no nodes, so Global would push every app through
                     // the first desync proxy. Its config says `mode: rule`; keep the session on it.
