@@ -1,0 +1,277 @@
+ClashFest core patch 0063: reality-opts.support-x25519mlkem768, off means off.
+Own code; corrects 0002.
+
+An explicit false was overruled once a server had shown that it wants the
+hybrid key share. It now keeps X25519MLKEM768 and its draft out of every
+ClientHello of the proxy, so a server that insists on it (Xray 26.9.8 and
+later by default) refuses such a proxy. Without the key the choice stays
+automatic as in 0002.
+
+diff --git a/adapter/outbound/reality.go b/adapter/outbound/reality.go
+index d0286141..d3d89296 100644
+--- a/adapter/outbound/reality.go
++++ b/adapter/outbound/reality.go
+@@ -25,13 +25,18 @@ type RealityOptions struct {
+ 	// Rerowros/veles P7); it must be a fingerprint with that key share.
+ 	MLKEMClientFingerprint string `proxy:"mlkem-client-fingerprint,omitempty"`
+ 
+-	SupportX25519MLKEM768 bool `proxy:"support-x25519mlkem768,omitempty"`
++	// SupportX25519MLKEM768: true always offers the key share, false never does,
++	// unset leaves it to the REALITY policy (ClashFest core patches 0002, 0063).
++	SupportX25519MLKEM768 *bool `proxy:"support-x25519mlkem768,omitempty"`
+ }
+ 
+ func (o RealityOptions) Parse() (*tlsC.RealityConfig, error) {
+ 	if o.PublicKey != "" {
+ 		config := new(tlsC.RealityConfig)
+-		config.SupportX25519MLKEM768 = o.SupportX25519MLKEM768
++		if o.SupportX25519MLKEM768 != nil {
++			config.SupportX25519MLKEM768 = *o.SupportX25519MLKEM768
++			config.DisableX25519MLKEM768 = !*o.SupportX25519MLKEM768
++		}
+ 
+ 		const x25519ScalarSize = 32
+ 		publicKey, err := base64.RawURLEncoding.DecodeString(o.PublicKey)
+diff --git a/adapter/outbound/reality_mlkem_disable_test.go b/adapter/outbound/reality_mlkem_disable_test.go
+new file mode 100644
+index 00000000..2e7ac84f
+--- /dev/null
++++ b/adapter/outbound/reality_mlkem_disable_test.go
+@@ -0,0 +1,45 @@
++package outbound
++
++import (
++	"testing"
++
++	"github.com/metacubex/mihomo/common/structure"
++)
++
++// ClashFest core patch 0063: unset, null, true and false are different things.
++func TestRealityOptionsSupportX25519MLKEM768(t *testing.T) {
++	publicKey := realityTestPublicKey(t)
++	for _, tc := range []struct {
++		name             string
++		opts             map[string]any
++		support, disable bool
++	}{
++		{"unset", map[string]any{}, false, false},
++		{"null", map[string]any{"support-x25519mlkem768": nil}, false, false},
++		{"true", map[string]any{"support-x25519mlkem768": true}, true, false},
++		{"false", map[string]any{"support-x25519mlkem768": false}, false, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			tc.opts["public-key"] = publicKey
++			proxy := map[string]any{
++				"name": "r", "type": "vless", "server": "203.0.113.1", "port": 443, "uuid": "27848739-7e62-4138-9fd3-098a63964b6b",
++				"network": "xhttp", "tls": true, "client-fingerprint": "chrome", "reality-opts": tc.opts,
++				"xhttp-opts": map[string]any{"download-settings": map[string]any{"reality-opts": tc.opts}},
++			}
++			decoder := structure.NewDecoder(structure.Option{TagName: "proxy", WeaklyTypedInput: true, KeyReplacer: structure.DefaultKeyReplacer})
++			option := VlessOption{}
++			if err := decoder.Decode(proxy, &option); err != nil {
++				t.Fatal(err)
++			}
++			for _, opts := range []RealityOptions{option.RealityOpts, *option.XHTTPOpts.DownloadSettings.RealityOpts} {
++				config, err := opts.Parse()
++				if err != nil {
++					t.Fatal(err)
++				}
++				if config.SupportX25519MLKEM768 != tc.support || config.DisableX25519MLKEM768 != tc.disable {
++					t.Fatalf("support %v, disable %v, want %v, %v", config.SupportX25519MLKEM768, config.DisableX25519MLKEM768, tc.support, tc.disable)
++				}
++			}
++		})
++	}
++}
+diff --git a/component/tls/reality.go b/component/tls/reality.go
+index 3164da75..8c08eb2f 100644
+--- a/component/tls/reality.go
++++ b/component/tls/reality.go
+@@ -56,6 +56,12 @@ type RealityConfig struct {
+ 	MLKEMFingerprint *UClientHelloID
+ 
+ 	SupportX25519MLKEM768 bool
++
++	// DisableX25519MLKEM768 is an explicit support-x25519mlkem768: false: no
++	// handshake of this proxy offers the key share, whatever the policy and the
++	// memo say, even when the server then refuses every one of them
++	// (ClashFest core patch 0063). Neither flag set leaves it to the policy.
++	DisableX25519MLKEM768 bool
+ }
+ 
+ // RealityMLKEMPolicy decides whether the REALITY ClientHello offers the
+@@ -174,6 +180,9 @@ func realityMemoKey(conn net.Conn, config *RealityConfig) string {
+ // realityChooseMLKEM returns whether this handshake offers X25519MLKEM768 and
+ // whether the choice came from the adaptive memo (and so must be reported back).
+ func realityChooseMLKEM(key string, config *RealityConfig) (mlkem bool, adaptive bool) {
++	if config.DisableX25519MLKEM768 {
++		return false, false
++	}
+ 	if config.SupportX25519MLKEM768 {
+ 		return true, false
+ 	}
+diff --git a/component/tls/reality_mlkem_disable_test.go b/component/tls/reality_mlkem_disable_test.go
+new file mode 100644
+index 00000000..580478d4
+--- /dev/null
++++ b/component/tls/reality_mlkem_disable_test.go
+@@ -0,0 +1,96 @@
++package tls
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	utls "github.com/metacubex/utls"
++)
++
++// ClashFest core patch 0063: an explicit support-x25519mlkem768: false.
++
++func disabledMLKEMConfig(t *testing.T) *RealityConfig {
++	t.Helper()
++	config := outcomeMemoConfig(t, false)
++	config.DisableX25519MLKEM768 = true
++	return config
++}
++
++func requireClassicHello(t *testing.T, hello *utls.PubClientHelloMsg) {
++	t.Helper()
++	for _, group := range append(keyShareGroups(hello), hello.SupportedCurves...) {
++		switch group {
++		case utls.X25519MLKEM768, utls.X25519Kyber768Draft00, 0x11eb, 0x11ed: // the last two: SecP256r1MLKEM768, SecP384r1MLKEM1024
++			t.Fatalf("hello offers hybrid group %#x: shares %v, groups %v", uint16(group), keyShareGroups(hello), hello.SupportedCurves)
++		}
++	}
++	if !hasKeyShareGroup(hello, utls.X25519) {
++		t.Fatalf("hello has no X25519 share: %v", keyShareGroups(hello))
++	}
++}
++
++// Neither the policy, nor the first guess, nor a verdict another proxy of the
++// same server learned reaches a proxy with an explicit false, and its outcomes
++// stay out of the memo.
++func TestRealityMLKEMDisabledIgnoresPolicyAndMemo(t *testing.T) {
++	outcomeReset(t)
++	config := disabledMLKEMConfig(t)
++	addr := fakeAddr("203.0.113.9:443")
++	key := addr.String() + "|" + string(config.PublicKey.Bytes())
++	realityReportMLKEM(key, true, true, addr) // a proxy without the key learned hybrid
++	SetRealityMLKEMFirst(true)
++	for _, policy := range []RealityMLKEMPolicy{RealityMLKEMAuto, RealityMLKEMOn, RealityMLKEMOff} {
++		SetRealityMLKEMPolicy(policy)
++		for _, k := range []string{key, "unseen|" + key} {
++			if mlkem, adaptive := realityChooseMLKEM(k, config); mlkem || adaptive {
++				t.Errorf("policy %d: explicit false = (%v, %v), want classic outside the memo", policy, mlkem, adaptive)
++			}
++		}
++	}
++}
++
++// Every fingerprint sends a classic hello on the first attempt and after any
++// number of failures: refused by the server (its cover site answers) or dropped.
++func TestRealityMLKEMDisabledNeverOffersHybrid(t *testing.T) {
++	site := outcomeServeSite(t)
++	for _, policy := range []FingerprintPolicy{FingerprintCompat, FingerprintModern} {
++		for _, name := range []string{
++			"chrome", "firefox", "safari", "ios", "edge", "qq", "random", "auto", "chrome133", "chrome155", "firefox156",
++			"firefox160", "chrome120", "firefox120", "safari16", "chrome_pq", "randomized",
++		} {
++			t.Run(policy.String()+"/"+name, func(t *testing.T) {
++				outcomeReset(t)
++				SetFingerprintPolicy(policy)
++				defer SetFingerprintPolicy(FingerprintCompat)
++				config := disabledMLKEMConfig(t)
++				hybrid, _ := GetFingerprint("chrome155")
++				config.MLKEMFingerprint = &hybrid // for hybrid handshakes only
++				id, ok := GetFingerprint(name)
++				if !ok {
++					t.Fatal("unknown fingerprint")
++				}
++				ln := outcomeListen(t)
++				for attempt := 0; attempt < 2*realityMemoFlipAfter+2; attempt++ {
++					serve := site
++					if attempt%2 == 1 {
++						serve = outcomeServeClose
++					}
++					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++					hello, key, err := outcomeRealityDial(t, ctx, ln, id, config, serve)
++					cancel()
++					if err == nil {
++						t.Fatal("handshake succeeded")
++					}
++					requireClassicHello(t, hello)
++					realityMemo.Lock()
++					_, learned := realityMemo.entries[key]
++					realityMemo.Unlock()
++					if learned {
++						t.Fatal("an explicit false wrote to the memo")
++					}
++				}
++			})
++		}
++	}
++}
+diff --git a/component/tls/utls.go b/component/tls/utls.go
+index a37c8454..1d1ea48c 100644
+--- a/component/tls/utls.go
++++ b/component/tls/utls.go
+@@ -297,6 +297,13 @@ func BuildWebsocketHandshakeState(c *UConn, config *Config) error {
+ 	return nil
+ }
+ 
++// isX25519Hybrid reports X25519MLKEM768 and its Kyber draft, which only the
++// deprecated chrome_pq hellos carry: a classic REALITY handshake offers neither
++// (ClashFest core patch 0063).
++func isX25519Hybrid(group utls.CurveID) bool {
++	return group == utls.X25519MLKEM768 || group == utls.X25519Kyber768Draft00
++}
++
+ func BuildRemovedX25519MLKEM768HandshakeState(c *UConn) error {
+ 	// Build the handshake state. This will apply every variable of the TLS of the
+ 	// fingerprint in the UConn
+@@ -307,12 +314,12 @@ func BuildRemovedX25519MLKEM768HandshakeState(c *UConn) error {
+ 	for _, extension := range c.Extensions {
+ 		if ce, ok := extension.(*utls.SupportedCurvesExtension); ok {
+ 			ce.Curves = slices.DeleteFunc(ce.Curves, func(curveID utls.CurveID) bool {
+-				return curveID == utls.X25519MLKEM768
++				return isX25519Hybrid(curveID)
+ 			})
+ 		}
+ 		if ks, ok := extension.(*utls.KeyShareExtension); ok {
+ 			ks.KeyShares = slices.DeleteFunc(ks.KeyShares, func(share utls.KeyShare) bool {
+-				return share.Group == utls.X25519MLKEM768
++				return isX25519Hybrid(share.Group)
+ 			})
+ 		}
+ 	}
+diff --git a/listener/inbound/vless_test.go b/listener/inbound/vless_test.go
+index d83df33e..f9035732 100644
+--- a/listener/inbound/vless_test.go
++++ b/listener/inbound/vless_test.go
+@@ -8,6 +8,7 @@ import (
+ 	"github.com/metacubex/mihomo/adapter/outbound"
+ 	"github.com/metacubex/mihomo/listener/inbound"
+ 	"github.com/metacubex/mihomo/transport/vless/encryption"
++	"github.com/samber/lo"
+ 	"github.com/stretchr/testify/assert"
+ )
+ 
+@@ -373,7 +374,7 @@ func TestInboundVless_Reality(t *testing.T) {
+ 	})
+ 	t.Run("X25519MLKEM768", func(t *testing.T) {
+ 		outboundOptions := outboundOptions
+-		outboundOptions.RealityOpts.SupportX25519MLKEM768 = true
++		outboundOptions.RealityOpts.SupportX25519MLKEM768 = lo.ToPtr(true)
+ 		testInboundVless(t, inboundOptions, outboundOptions)
+ 		t.Run("xtls-rprx-vision", func(t *testing.T) {
+ 			outboundOptions := outboundOptions
+@@ -407,7 +408,7 @@ func TestInboundVless_Reality_Grpc(t *testing.T) {
+ 	testInboundVless(t, inboundOptions, outboundOptions)
+ 	t.Run("X25519MLKEM768", func(t *testing.T) {
+ 		outboundOptions := outboundOptions
+-		outboundOptions.RealityOpts.SupportX25519MLKEM768 = true
++		outboundOptions.RealityOpts.SupportX25519MLKEM768 = lo.ToPtr(true)
+ 		testInboundVless(t, inboundOptions, outboundOptions)
+ 	})
+ }

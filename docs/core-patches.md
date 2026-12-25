@@ -87,7 +87,7 @@ both, and a server never tells which it is. The patch adds `tlsC.SetRealityMLKEM
 (Auto / On / Off) and, in Auto, remembers the outcome per server address and public key:
 classic first, flip after one failure, pin after one success, re-flip after three failures of a
 pinned verdict (servers get upgraded). A per-proxy `support-x25519mlkem768: true` still forces
-the hybrid share.
+the hybrid share, `false` keeps it out (0063).
 
 In `metacubex/utls` 1.8.8 only the chrome specs carried the hybrid share (`HelloChrome_131`,
 `HelloChrome_133`); since v1.9.0-alpha.1 (mihomo v1.19.34) `firefox` (Firefox 148) and `safari`
@@ -1191,6 +1191,17 @@ length whose rest is valid, and plain text such as "Forbidden" in a text rule se
 
 Origin: own code, with Citrus c13727e8, 60ff8ba9, 7f316f1c and SlothClash core patch 0053. Tests:
 `component/resource`, `component/http`, `rules/provider`, `adapter/provider`.
+
+### 0063 REALITY: `support-x25519mlkem768: false` means off
+
+An explicit `false` was overruled once 0002 had learned that the server wants the hybrid key share. It now
+keeps X25519MLKEM768 and its draft out of every ClientHello of the proxy. A server that insists on the share
+(Xray 26.9.8 and later by default) then refuses the proxy, so remove the key there; mihomo's sample config
+ships `false`. Without the key the choice is automatic, as in 0002.
+
+Origin: own code. Tests: `component/tls`, `adapter/outbound`; against real
+servers `core/src/test/compat/clashfest_mlkem_test.go`: copy it into `test/interop` of a Citrus checkout and
+run `MIHOMO_BIN=... CITRUS_BIN=... go test -tags interop -run ClashFestRealityMLKEM ./...`.
 
 
 ### Looked at and left out (2026-12-24)

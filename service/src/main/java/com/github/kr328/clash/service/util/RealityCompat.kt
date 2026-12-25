@@ -13,6 +13,8 @@ import java.io.File
  * gets `client-fingerprint: chrome`: vanilla mihomo cannot dial it ("REALITY is
  * based on uTLS").
  *
+ * A profile that says `support-x25519mlkem768: false` keeps it.
+ *
  * A fingerprint the profile names is never replaced. When its ClientHello has no
  * X25519MLKEM768 share the core picks one that does for the hybrid attempt
  * (core patches 0002 and 0023, `reality-opts.mlkem-client-fingerprint`).
@@ -82,7 +84,8 @@ object RealityCompat {
         var changed = false
         val opts = LinkedHashMap<String, Any?>()
         (proxy["reality-opts"] as Map<*, *>).forEach { (k, v) -> opts[k.toString()] = v }
-        if (opts["support-x25519mlkem768"] != true) {
+        // An explicit false is the profile's decision, and the core honours it (core patch 0063).
+        if (opts["support-x25519mlkem768"] == null) {
             opts["support-x25519mlkem768"] = true
             proxy["reality-opts"] = opts
             changed = true

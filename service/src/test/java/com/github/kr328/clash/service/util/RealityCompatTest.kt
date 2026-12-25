@@ -82,6 +82,12 @@ class RealityCompatTest {
     }
 
     @Test
+    fun explicitFalseSurvives() {
+        val out = RealityCompat.applyToText(base.replace("support-x25519mlkem768: true", "support-x25519mlkem768: false"))!!
+        assertEquals(false, (proxies(out)["ok"]!!["reality-opts"] as Map<*, *>)["support-x25519mlkem768"])
+    }
+
+    @Test
     fun explicitFingerprintsSurvive() {
         for (name in listOf("firefox", "chrome133", "chrome155", "firefox160", "safari", "random", "randomized", "auto")) {
             val out = RealityCompat.applyToText(base.replace("client-fingerprint: firefox", "client-fingerprint: $name"))!!
