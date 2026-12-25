@@ -248,7 +248,9 @@ val goTestNativeSnapshot by tasks.registering(Exec::class) {
         "github.com/metacubex/mihomo/adapter/outboundgroup",
         "github.com/metacubex/mihomo/adapter/provider",
         "github.com/metacubex/mihomo/rules/provider",
+        "github.com/metacubex/mihomo/listener/shadowsocks",
         "github.com/metacubex/mihomo/listener/tproxy",
+        "github.com/metacubex/mihomo/listener/tunnel",
         // Only the tests 0039 adds; listener/inbound (mihomo's own inbound tests) is not run.
         "github.com/metacubex/mihomo/listener",
         "github.com/metacubex/mihomo/config",
