@@ -4,6 +4,7 @@ import android.view.View
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.github.kr328.clash.design.R
+import com.github.kr328.clash.design.icon.GroupIconView
 import com.github.kr328.clash.design.util.FlagDrawableLoader
 import com.github.kr328.clash.design.util.FlagParser
 import com.github.kr328.clash.design.util.isTelevision
@@ -71,6 +72,7 @@ internal class ProxyNodeRowBinder(private val adapter: ProfileAdapter) {
             subtitle = p.subtitle,
             groupName = groupName,
             showGroupInSubtitle = showGroupInSubtitle,
+            groupIcon = if (p.type.group) adapter.selection.groupIcon(profile, p.name) else "",
         ) { adapter.transportInfoByProfile[profile.uuid]?.get(p.name) }
 
         val delayMs = pickerRow.delayMs
@@ -142,6 +144,7 @@ internal fun bindNodeRowAppearance(
     subtitle: String,
     groupName: String,
     showGroupInSubtitle: Boolean,
+    groupIcon: String = "",
     transportFor: () -> ProxyTransportInfo?,
 ) {
     val context = row.context
@@ -182,6 +185,13 @@ internal fun bindNodeRowAppearance(
         }
     } else {
         flagCard.visibility = View.GONE
+    }
+    // A member that is a group itself: its icon stands where a node has its flag. The flag (or
+    // nothing) stays until there is an icon to show.
+    row.findViewById<GroupIconView>(R.id.proxy_group_icon).setIcon(groupIcon) {
+        flagCard.visibility = View.VISIBLE
+        flagImage.visibility = View.GONE
+        flagText.visibility = View.GONE
     }
 
     val typeBadge = row.findViewById<TextView>(R.id.proxy_type_badge)

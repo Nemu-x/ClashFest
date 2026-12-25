@@ -19,6 +19,7 @@ import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.databinding.BottomSheetProxyGroupsBinding
 import com.github.kr328.clash.design.dialog.AppBottomSheetDialog
 import com.github.kr328.clash.design.dialog.TvSidePanelDialog
+import com.github.kr328.clash.design.icon.GroupIconView
 import com.github.kr328.clash.design.util.isTelevision
 import androidx.appcompat.app.AppCompatDialog
 import com.github.kr328.clash.design.util.layoutInflater
@@ -53,6 +54,7 @@ private sealed class PickerItem {
     data class Header(
         val groupIndex: Int,
         val groupName: String,
+        val icon: String,
         val summary: String?,
         val count: Int,
         val expanded: Boolean,
@@ -285,6 +287,7 @@ internal class ProxyPickerSheet(private val adapter: ProfileAdapter) {
                             PickerItem.Header(
                                 groupIndex = index,
                                 groupName = groupName,
+                                icon = adapter.selection.groupIcon(profile, groupName),
                                 summary = adapter.selection.groupSelectionSummary(profile, groupName),
                                 count = groupRows.size,
                                 expanded = expanded,
@@ -740,6 +743,7 @@ internal class ProxyPickerSheet(private val adapter: ProfileAdapter) {
             if (nameView.text?.toString() != displayName) nameView.text = displayName
             val count = (adapter.selection.proxyGroupForRow(profile, groupName)?.proxies?.size ?: 0).toString()
             if (countView.text?.toString() != count) countView.text = count
+            segment.findViewById<GroupIconView>(R.id.segment_icon).setIcon(adapter.selection.groupIcon(profile, groupName))
             segment.isSelected = index == selectedIndex
             segment.setOnClickListener {
                 if (segment.isSelected) return@setOnClickListener
@@ -835,6 +839,7 @@ internal class ProxyPickerSheet(private val adapter: ProfileAdapter) {
         onPing: (PickerItem.Header) -> Unit,
     ) {
         view.findViewById<TextView>(R.id.group_block_name).text = displayGroupName(item.groupName)
+        view.findViewById<GroupIconView>(R.id.group_block_icon).setIcon(item.icon)
         view.findViewById<TextView>(R.id.group_block_summary).apply {
             text = item.summary.orEmpty()
             visibility = if (item.summary.isNullOrBlank()) View.GONE else View.VISIBLE

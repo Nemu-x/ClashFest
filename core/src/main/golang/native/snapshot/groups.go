@@ -17,6 +17,7 @@ type ResolvedGroup struct {
 	Type   string   `json:"type"`
 	Now    string   `json:"now,omitempty"`
 	Hidden bool     `json:"hidden,omitempty"`
+	Icon   string   `json:"icon,omitempty"`
 	All    []string `json:"all"`
 }
 
@@ -78,6 +79,7 @@ func ResolvedGroupsJSON(data []byte) string {
 			Type   string   `json:"type"`
 			Now    string   `json:"now"`
 			Hidden bool     `json:"hidden"`
+			Icon   string   `json:"icon"`
 			All    []string `json:"all"`
 		}
 		// Only outbound *groups* carry `all`; a plain proxy marshals without it. That is the
@@ -90,6 +92,7 @@ func ResolvedGroupsJSON(data []byte) string {
 			Type:   meta.Type,
 			Now:    meta.Now,
 			Hidden: meta.Hidden,
+			Icon:   meta.Icon,
 			All:    meta.All,
 		})
 	}

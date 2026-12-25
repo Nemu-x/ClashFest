@@ -4,6 +4,7 @@ import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.ProfileSnapshot
 import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.service.model.ProxyGroupPreviewRow
+import com.github.kr328.clash.service.util.withBoundedIcons
 import java.io.File
 import java.util.*
 
@@ -137,8 +138,9 @@ internal class ProfileSnapshotCache {
                 type = engineGroupType(group.type),
                 members = group.all,
                 hidden = group.hidden,
+                icon = group.icon,
             )
-        }
+        }.withBoundedIcons()
     }
 
     /** mihomo marshals adapter types as `Selector` / `URLTest` / …; YAML spells them `url-test`. */

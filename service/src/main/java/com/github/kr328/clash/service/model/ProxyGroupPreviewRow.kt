@@ -12,6 +12,8 @@ data class ProxyGroupPreviewRow(
     val members: List<String>,
     /** Mirrors mihomo's `hidden: true`: the picker never lists the group itself. */
     val hidden: Boolean = false,
+    /** The group's `icon`, see [com.github.kr328.clash.core.model.ProxyGroup.icon]. */
+    val icon: String = "",
 ) : Parcelable {
     override fun writeToParcel(parcel: Parcel, flags: Int) {
         Parcelizer.encodeToParcel(serializer(), parcel, this)

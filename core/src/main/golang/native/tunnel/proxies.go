@@ -31,6 +31,7 @@ type Proxy struct {
 type ProxyGroup struct {
 	Type    string   `json:"type"`
 	Now     string   `json:"now"`
+	Icon    string   `json:"icon,omitempty"`
 	Proxies []*Proxy `json:"proxies"`
 }
 
@@ -200,6 +201,7 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp.R
 	return &ProxyGroup{
 		Type:    g.Type().String(),
 		Now:     g.Now(),
+		Icon:    g.Icon(),
 		Proxies: proxies,
 	}
 }

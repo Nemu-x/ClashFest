@@ -165,6 +165,8 @@ class CompanionRemoteControl(
                     // The picker never offers DIRECT/REJECT under GLOBAL.
                     .filterNot { name.equals(GLOBAL, ignoreCase = true) && isDirectOrReject(it) }
                     .map { ProxyNode(it.name, it.type.name, wireDelay(it.delay)) },
+                // Embedded images would weigh down every list the remote asks for.
+                icon = group.icon.takeIf { it.length <= MAX_WIRE_ICON_CHARS }.orEmpty(),
             )
         }
     }
@@ -474,6 +476,7 @@ class CompanionRemoteControl(
 
         const val ACTION_HEALTHCHECK_ALL = "healthcheck_all"
         const val ACTION_RECONNECT = "reconnect"
+        const val MAX_WIRE_ICON_CHARS = 4_096
         const val SINGLE_DELAY_SLACK_MS = 5_000L
         const val GROUP_DELAY_BUDGET_MS = 60_000L
         const val RECONNECT_STOP_TIMEOUT_MS = 15_000L

@@ -165,11 +165,11 @@ object BrandLogoFetcher {
         return parsed.takeIf { it.isHttps }
     }
 
-    private object PublicOnlyDns : Dns {
+    internal object PublicOnlyDns : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
             if (addresses.isEmpty() || addresses.any { !it.isPublicAddress() }) {
-                throw java.net.UnknownHostException("BrandLogoFetcher SSRF guard rejected host")
+                throw java.net.UnknownHostException("SSRF guard rejected host")
             }
             return addresses
         }

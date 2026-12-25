@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.github.kr328.clash.design.R
+import com.github.kr328.clash.design.icon.GroupIconView
 import com.github.kr328.clash.design.util.FlagDrawableLoader
 import com.github.kr328.clash.design.util.elapsedIntervalString
 import com.github.kr328.clash.design.util.ParsedFlag
@@ -210,6 +211,7 @@ internal class ProfileCardBinder(private val adapter: ProfileAdapter) {
 
         val pg = adapter.selection.proxyGroupForRow(profile, groupName)
         nameView.text = displayGroupName(groupName)
+        block.findViewById<GroupIconView>(R.id.group_block_icon).setIcon(adapter.selection.groupIcon(profile, groupName))
 
         val pendingChoice = adapter.selection.pendingMapValueForGroup(profile.uuid, groupName)?.takeIf { it.isNotBlank() }
         val selectedName = pendingChoice ?: pg?.now

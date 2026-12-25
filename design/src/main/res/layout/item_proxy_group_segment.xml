@@ -11,6 +11,12 @@
     android:orientation="horizontal"
     android:paddingHorizontal="11dp">
 
+    <com.github.kr328.clash.design.icon.GroupIconView
+        android:id="@+id/segment_icon"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginEnd="6dp" />
+
     <TextView
         android:id="@+id/segment_name"
         android:layout_width="wrap_content"

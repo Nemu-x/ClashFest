@@ -22,6 +22,7 @@ data class ResolvedProxyGroup(
     /** Currently selected member, when the engine reports one. */
     val now: String = "",
     val hidden: Boolean = false,
+    val icon: String = "",
     /** Resolved member names, in the engine's order. */
     val all: List<String> = emptyList(),
 )
