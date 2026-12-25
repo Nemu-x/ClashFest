@@ -1,6 +1,7 @@
 package com.github.kr328.clash.util
 
 import com.github.kr328.clash.common.log.Log
+import com.github.kr328.clash.service.util.GeoDataErrors
 import kotlinx.coroutines.delay
 import java.io.EOFException
 import java.io.IOException
@@ -58,6 +59,8 @@ object ImportRetry {
      * isn't enough to classify.
      */
     private fun isTransient(e: Throwable): Boolean {
+        // Every mirror was tried already, or the user stopped the download.
+        if (GeoDataErrors.isUnavailable(e.message)) return false
         var cur: Throwable? = e
         while (cur != null) {
             when (cur) {

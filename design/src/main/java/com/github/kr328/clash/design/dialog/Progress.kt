@@ -1,6 +1,7 @@
 package com.github.kr328.clash.design.dialog
 
 import android.content.Context
+import android.view.View
 import com.github.kr328.clash.design.databinding.DialogFetchStatusBinding
 import com.github.kr328.clash.design.util.layoutInflater
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -12,6 +13,9 @@ interface ModelProgressBarConfigure {
     var text: String?
     var progress: Int
     var max: Int
+
+    /** Shows a Cancel button that runs this; null hides the button. */
+    var onCancel: (() -> Unit)?
 }
 
 interface ModelProgressBarScope {
@@ -45,6 +49,12 @@ suspend fun Context.withModelProgressBar(block: suspend ModelProgressBarScope.()
             get() = view.progressIndicator.max
             set(value) {
                 view.progressIndicator.max = value
+            }
+        override var onCancel: (() -> Unit)? = null
+            set(value) {
+                field = value
+                view.cancel.visibility = if (value == null) View.GONE else View.VISIBLE
+                view.cancel.setOnClickListener(value?.let { action -> View.OnClickListener { action() } })
             }
 
     }

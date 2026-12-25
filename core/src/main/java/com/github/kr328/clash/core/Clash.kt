@@ -40,6 +40,16 @@ object Clash {
     fun updateGeoDatabases(): String? =
         Bridge.nativeUpdateGeoDatabases()?.takeIf { it.isNotBlank() }
 
+    /** The geodata download in progress, null when there is none. */
+    fun queryGeoDownload(): GeoDownload? =
+        Bridge.nativeQueryGeoDownload().takeIf { it.isNotEmpty() }
+            ?.let { Json.decodeFromString(GeoDownload.serializer(), it) }
+
+    /** Stops the geodata downloads in progress; what waited for them fails. */
+    fun cancelGeoDownload() {
+        Bridge.nativeCancelGeoDownload()
+    }
+
     fun suspendCore(suspended: Boolean) {
         Bridge.nativeSuspend(suspended)
     }

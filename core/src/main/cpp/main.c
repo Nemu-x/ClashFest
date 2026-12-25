@@ -49,7 +49,6 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeSuspend(JNIEnv *env, jobjec
     suspend((int) suspended);
 }
 
-
 JNIEXPORT jstring JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryTunnelState(JNIEnv *env, jobject thiz) {
     TRACE_METHOD();
@@ -66,6 +65,22 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeUpdateGeoDatabases(JNIEnv *
     scoped_string response = updateGeoDatabases();
 
     return new_string(response);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryGeoDownload(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    scoped_string response = queryGeoDownload();
+
+    return new_string(response);
+}
+
+JNIEXPORT void JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeCancelGeoDownload(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    cancelGeoDownload();
 }
 
 JNIEXPORT jlong JNICALL

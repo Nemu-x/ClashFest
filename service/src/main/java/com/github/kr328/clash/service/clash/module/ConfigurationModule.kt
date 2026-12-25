@@ -18,7 +18,7 @@ import com.github.kr328.clash.service.util.ProxyDialerYamlEdit
 import com.github.kr328.clash.service.util.ProxyGroupsYamlEdit
 import com.github.kr328.clash.service.util.ProxyHardener
 import com.github.kr328.clash.service.util.RuntimeSocksAuth
-import com.github.kr328.clash.service.util.ensureBundledGeoAssets
+import com.github.kr328.clash.service.util.GeoDataErrors
 import com.github.kr328.clash.service.util.importedDir
 import com.github.kr328.clash.service.util.sendProfileLoaded
 import kotlinx.coroutines.channels.Channel
@@ -186,7 +186,11 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                     )
                     if (backup != null) {
                         val newErr = Clash.validateProfileBytes(configFile.readText())
-                        if (newErr != null && Clash.validateProfileBytes(backup) == null) {
+                        // Not over a missing geodata database: the previous config would drop the
+                        // user's GEOIP/GEOSITE rules without a word. The load below reports it.
+                        if (newErr != null && !GeoDataErrors.isUnavailable(newErr) &&
+                            Clash.validateProfileBytes(backup) == null
+                        ) {
                             Log.w("Overlay-composed config invalid at load; restoring previous valid config: $newErr")
                             configFile.writeText(backup)
                         }
@@ -199,7 +203,6 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                 while (true) {
                     try {
                         GeoUrlSanitizer.sanitizeProfile(profileDir)
-                        service.ensureBundledGeoAssets()
                         applySessionOverrideBeforeLoad()
                         Clash.load(profileDir).await()
                         applyPostLoad()
@@ -216,6 +219,14 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                             break
                         }
                         when {
+                            // Nothing in the profile to repair.
+                            GeoDataErrors.isUnavailable(e.message) -> {
+                                Log.e("A geodata database for the active profile is missing", e)
+                                if (loaded == null) {
+                                    return enqueueEvent(LoadException(e.message ?: "Unknown"))
+                                }
+                                break
+                            }
                             !dialerRecoveryAttempted &&
                                 isDialerProxyValidationFailure(e) &&
                                 ProxyDialerYamlEdit.clearAllDialerProxies(profileDir) -> {

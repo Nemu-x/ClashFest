@@ -52,6 +52,12 @@ func ResolvedGroupsJSON(data []byte) string {
 		}
 	}
 
+	// Groups do not depend on the rules or the DNS section, and parsing those could mean
+	// downloading a geodata database first (geofetch) — for a preview.
+	rawCfg.Rule, rawCfg.SubRules, rawCfg.RuleProvider = nil, nil, nil
+	rawCfg.DNS = config.DefaultRawConfig().DNS
+	rawCfg.Sniffer = config.DefaultRawConfig().Sniffer
+
 	cfg, err := parseReadOnly(rawCfg)
 	if err != nil {
 		return ""

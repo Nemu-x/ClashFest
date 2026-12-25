@@ -70,4 +70,9 @@ interface IClashManager {
      * Appended last: see above.
      */
     fun queryDesyncCatalog(): String
+
+    /** The geodata download in progress as JSON (`GeoDownload`), empty when there is none. Appended last: see above. */
+    fun queryGeoDownload(): String
+
+    fun cancelGeoDownload()
 }

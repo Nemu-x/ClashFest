@@ -64,6 +64,14 @@ class ClashManager(private val context: Context) : IClashManager,
         return Json.encodeToString(DesyncCatalog.serializer(), catalog)
     }
 
+    override fun queryGeoDownload(): String {
+        return Clash.queryGeoDownload()?.let { Json.encodeToString(GeoDownload.serializer(), it) }.orEmpty()
+    }
+
+    override fun cancelGeoDownload() {
+        Clash.cancelGeoDownload()
+    }
+
     override fun queryProxyGroup(name: String, proxySort: ProxySort): ProxyGroup {
         return Clash.queryGroup(name, proxySort)
     }

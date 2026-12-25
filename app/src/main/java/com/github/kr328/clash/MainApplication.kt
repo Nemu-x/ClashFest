@@ -16,7 +16,6 @@ import com.github.kr328.clash.common.util.SubscriptionRequestHeaders
 import com.github.kr328.clash.design.store.UiStore
 import com.github.kr328.clash.remote.Remote
 import com.github.kr328.clash.service.store.ServiceStore
-import com.github.kr328.clash.service.util.ensureBundledGeoAssets
 import com.github.kr328.clash.service.util.sendServiceRecreated
 import com.github.kr328.clash.util.AppUpdateChecker
 import com.github.kr328.clash.design.R as DesignR
@@ -34,7 +33,6 @@ class MainApplication : Application() {
         super.onCreate()
 
         val processName = currentProcessName
-        ensureBundledGeoAssets()
         // Kotlin subscription probes (metadata, brand, name guesser) run in both processes
         // and must send the same User-Agent as the native fetch, core version included.
         SubscriptionRequestHeaders.coreTag = com.github.kr328.clash.core.BuildConfig.CORE_TAG

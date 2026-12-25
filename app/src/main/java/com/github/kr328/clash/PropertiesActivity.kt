@@ -12,6 +12,7 @@ import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.design.util.showExceptionToast
 import com.github.kr328.clash.service.model.Profile
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -169,7 +170,7 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
             return
         }
         try {
-            withProcessing { updateStatus ->
+            withProcessing(cancelGeoDownload = { launch { withClash { cancelGeoDownload() } } }) { updateStatus ->
                 withProfile {
                     patch(profile.uuid, profile.name, profile.source, profile.interval, profile.ageSecretKey)
                     SubscriptionOverrides.setUserAgent(

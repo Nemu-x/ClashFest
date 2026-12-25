@@ -189,17 +189,14 @@ jobs:
           fi
           echo "Install-permission guard passed: $aab"
 
-      # The bundle once shipped without them (geo download was wired to assemble* only), and every
-      # GEOIP/GEOSITE rule failed on connect for Play users.
-      - name: Guard - geo databases in the bundle
+      # The core downloads a database when a profile needs it (cfa/native/geofetch).
+      - name: Guard - no geo databases in the bundle
         run: |
           aab="$(ls app/build/outputs/bundle/alphaRelease/*.aab)"
-          for f in geoip.metadb geoip.dat geosite.dat ASN.mmdb; do
-            if ! unzip -l "$aab" "base/assets/$f" >/dev/null 2>&1; then
-              echo "base/assets/$f is missing from the bundle"
-              exit 1
-            fi
-          done
+          if unzip -l "$aab" | grep -E "geoip\.(metadb|dat)|geosite\.dat|\.mmdb"; then
+            echo "The bundle carries a geo database"
+            exit 1
+          fi
           echo "Geo-database guard passed"
 
       - name: Upload bundle

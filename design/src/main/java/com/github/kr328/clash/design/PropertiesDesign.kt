@@ -7,9 +7,9 @@ import android.widget.ArrayAdapter
 import androidx.core.widget.doAfterTextChanged
 import com.github.kr328.clash.core.model.FetchStatus
 import com.github.kr328.clash.design.databinding.DesignPropertiesBinding
-import com.github.kr328.clash.design.dialog.ModelProgressBarConfigure
 import com.github.kr328.clash.design.dialog.withModelProgressBar
 import com.github.kr328.clash.design.util.advancedToolsShown
+import com.github.kr328.clash.design.util.applyFetchStatus
 import com.github.kr328.clash.design.util.applyFrom
 import com.github.kr328.clash.design.util.bindAppBarElevation
 import com.github.kr328.clash.design.util.layoutInflater
@@ -131,7 +131,7 @@ class PropertiesDesign(context: Context) : Design<PropertiesDesign.Request>(cont
         updateViaProxyChangeListener = listener
     }
 
-    suspend fun withProcessing(executeTask: suspend (suspend (FetchStatus) -> Unit) -> Unit) {
+    suspend fun withProcessing(cancelGeoDownload: () -> Unit, executeTask: suspend (suspend (FetchStatus) -> Unit) -> Unit) {
         try {
             binding.processing = true
 
@@ -143,7 +143,7 @@ class PropertiesDesign(context: Context) : Design<PropertiesDesign.Request>(cont
 
                 executeTask {
                     configure {
-                        applyFrom(it)
+                        applyFetchStatus(context, it, cancelGeoDownload)
                     }
                 }
             }
@@ -325,33 +325,6 @@ class PropertiesDesign(context: Context) : Design<PropertiesDesign.Request>(cont
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 ?: return@post
             imm.showSoftInput(binding.editUrl, InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    private fun ModelProgressBarConfigure.applyFrom(status: FetchStatus) {
-        when (status.action) {
-            FetchStatus.Action.FetchConfiguration -> {
-                text = context.getString(
-                    R.string.format_fetching_configuration,
-                    status.args.getOrElse(0) { "…" },
-                )
-                isIndeterminate = true
-            }
-            FetchStatus.Action.FetchProviders -> {
-                text = context.getString(
-                    R.string.format_fetching_provider,
-                    status.args.getOrElse(0) { "…" },
-                )
-                isIndeterminate = false
-                max = status.max
-                progress = status.progress
-            }
-            FetchStatus.Action.Verifying -> {
-                text = context.getString(R.string.verifying)
-                isIndeterminate = false
-                max = status.max
-                progress = status.progress
-            }
         }
     }
 }

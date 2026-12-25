@@ -14,6 +14,8 @@ object Bridge {
     external fun nativeReset()
     external fun nativeForceGc()
     external fun nativeUpdateGeoDatabases(): String?
+    external fun nativeQueryGeoDownload(): String
+    external fun nativeCancelGeoDownload()
     external fun nativeSuspend(suspend: Boolean)
     external fun nativeQueryTunnelState(): String
     external fun nativeQueryTrafficNow(): Long
