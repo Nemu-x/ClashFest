@@ -264,6 +264,12 @@ class ServiceStore(context: Context) {
         values = GeoDataSourcePreset.values()
     )
 
+    /** Background updates of the geodata databases also over a metered network, mobile above all. */
+    var geoUpdateOverMetered: Boolean by store.boolean(
+        key = "geo_update_over_metered",
+        defaultValue = false
+    )
+
     var geoDataCustomGeoIp: String by store.string(
         key = "geo_data_custom_geoip",
         defaultValue = ""

@@ -22,6 +22,7 @@ class GeoDataSourceSettingsDesign(
         var customGeoSite: String?,
         var customMmdb: String?,
         var customAsn: String?,
+        var updateOverMetered: Boolean,
     )
 
     enum class Request {
@@ -129,6 +130,12 @@ class GeoDataSourceSettingsDesign(
             ) {
                 clicked { requests.trySend(Request.UpdateGeoDatabases) }
             }
+
+            switch(
+                value = config::updateOverMetered,
+                title = R.string.geo_update_over_metered,
+                summary = R.string.geo_update_over_metered_summary,
+            )
 
             category(R.string.import_local_geo_databases)
 

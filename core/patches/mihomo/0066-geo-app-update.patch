@@ -1,0 +1,847 @@
+ClashFest core patch 0066: geodata updates driven by the app.
+Own code; builds on 0046 and 0054.
+
+- updater: how long until a database the running config uses is as old as the
+  interval, and an update of only those, which can be ended; one that is pinned
+  (geox-sha256) is left alone; an unchanged database counts as current;
+- geodata: what a config uses can be set apart from what other configs used;
+- mmdb: lookups go on while the file is replaced. The database was closed first,
+  so a rule could ask a closed one.
+
+diff --git a/component/geodata/fetch.go b/component/geodata/fetch.go
+index 389dd97a..e75d6807 100644
+--- a/component/geodata/fetch.go
++++ b/component/geodata/fetch.go
+@@ -36,7 +36,10 @@ const maxDatabaseSize = 128 << 20
+ // Fetcher obtains the database asset, configured to come from url. It hands
+ // every complete candidate to accept and returns nil once one was accepted; an
+ // error of accept means "try another source or give up".
+-type Fetcher func(asset AssetType, url string, accept func(data []byte) error) error
++//
++// ctx ends the download of an update; that of a database a config waits for has
++// no end of its own (ClashFest core patch 0066).
++type Fetcher func(ctx context.Context, asset AssetType, url string, accept func(data []byte) error) error
+ 
+ var customFetcher atomic.Pointer[Fetcher]
+ 
+@@ -51,7 +54,7 @@ func SetFetcher(fetcher Fetcher) {
+ 
+ // Fetch obtains the database asset. accept is given data that already passed
+ // Check, and has to store it.
+-func Fetch(asset AssetType, url string, accept func(data []byte) error) error {
++func Fetch(ctx context.Context, asset AssetType, url string, accept func(data []byte) error) error {
+ 	checked := func(data []byte) error {
+ 		if err := Check(asset, data); err != nil {
+ 			return err
+@@ -59,13 +62,13 @@ func Fetch(asset AssetType, url string, accept func(data []byte) error) error {
+ 		return accept(data)
+ 	}
+ 	if fetcher := customFetcher.Load(); fetcher != nil {
+-		return (*fetcher)(asset, url, checked)
++		return (*fetcher)(ctx, asset, url, checked)
+ 	}
+-	return fetchURL(url, checked)
++	return fetchURL(ctx, url, checked)
+ }
+ 
+-func fetchURL(url string, accept func(data []byte) error) error {
+-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*90)
++func fetchURL(ctx context.Context, url string, accept func(data []byte) error) error {
++	ctx, cancel := context.WithTimeout(ctx, time.Second*90)
+ 	defer cancel()
+ 	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, nil, nil)
+ 	if err != nil {
+@@ -157,5 +160,5 @@ func WriteDatabase(path string, data []byte) (err error) {
+ 
+ // downloadToPath puts the database asset at path.
+ func downloadToPath(asset AssetType, url string, path string) error {
+-	return Fetch(asset, url, func(data []byte) error { return WriteDatabase(path, data) })
++	return Fetch(context.Background(), asset, url, func(data []byte) error { return WriteDatabase(path, data) })
+ }
+diff --git a/component/geodata/fetch_test.go b/component/geodata/fetch_test.go
+index fd14ba34..dbcaa958 100644
+--- a/component/geodata/fetch_test.go
++++ b/component/geodata/fetch_test.go
+@@ -2,6 +2,7 @@ package geodata_test
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"crypto/sha256"
+ 	"errors"
+ 	"fmt"
+@@ -127,7 +128,7 @@ func TestFetcherTriesSourcesUntilOneIsAccepted(t *testing.T) {
+ 	dir := home(t, server)
+ 	good := geoSite(t, "new.example")
+ 	var asked []string
+-	geodata.SetFetcher(func(asset geodata.AssetType, url string, accept func([]byte) error) error {
++	geodata.SetFetcher(func(_ context.Context, asset geodata.AssetType, url string, accept func([]byte) error) error {
+ 		asked = append(asked, string(asset)+" "+url)
+ 		require.Error(t, accept([]byte("garbage")))
+ 		return accept(good)
+@@ -137,7 +138,7 @@ func TestFetcherTriesSourcesUntilOneIsAccepted(t *testing.T) {
+ 	onlyFile(t, dir, good)
+ 
+ 	cancelled := errors.New("cancelled")
+-	geodata.SetFetcher(func(geodata.AssetType, string, func([]byte) error) error { return cancelled })
++	geodata.SetFetcher(func(context.Context, geodata.AssetType, string, func([]byte) error) error { return cancelled })
+ 	require.ErrorIs(t, updater.UpdateGeoSite(), cancelled)
+ 	onlyFile(t, dir, good)
+ }
+diff --git a/component/geodata/usage.go b/component/geodata/usage.go
+new file mode 100644
+index 00000000..ac6c7edb
+--- /dev/null
++++ b/component/geodata/usage.go
+@@ -0,0 +1,25 @@
++package geodata
++
++// ClashFest core patch 0066: which databases the running config uses.
++
++// Usage says which databases rules and DNS policies asked for.
++//
++// The engine only ever adds to it, so a profile that is no longer running, or
++// was only checked, kept its databases in every later update.
++type Usage struct {
++	GeoIP, GeoSite, ASN bool
++}
++
++// SwapUsage installs usage and returns what it replaces. An app empties it
++// before it loads a config and puts it back after parsing one it does not apply.
++func SwapUsage(usage Usage) Usage {
++	return Usage{
++		GeoIP:   geoIpEnable.Swap(usage.GeoIP),
++		GeoSite: geoSiteEnable.Swap(usage.GeoSite),
++		ASN:     asnEnable.Swap(usage.ASN),
++	}
++}
++
++// Pinned says whether geox-sha256 fixes the content of asset: the file on disk
++// has it, there is nothing to update.
++func Pinned(asset AssetType) bool { return pinned(asset) }
+diff --git a/component/mmdb/mmdb.go b/component/mmdb/mmdb.go
+index 81644b00..a5931561 100644
+--- a/component/mmdb/mmdb.go
++++ b/component/mmdb/mmdb.go
+@@ -2,8 +2,8 @@ package mmdb
+ 
+ import (
+ 	"sync"
++	"sync/atomic"
+ 
+-	mihomoOnce "github.com/metacubex/mihomo/common/once"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ 
+@@ -19,28 +19,36 @@ const (
+ )
+ 
+ var (
+-	ipReader  IPReader
+-	asnReader ASNReader
+-	ipOnce    sync.Once
+-	asnOnce   sync.Once
++	// ClashFest core patch 0066: lookups go on while a database is replaced
++	ipReader  atomic.Pointer[IPReader]
++	asnReader atomic.Pointer[ASNReader]
++	loadMutex sync.Mutex
+ )
+ 
++func newIPReader(mmdb *maxminddb.Reader) *IPReader {
++	reader := &IPReader{Reader: mmdb}
++	switch mmdb.Metadata.DatabaseType {
++	case "sing-geoip":
++		reader.databaseType = typeSing
++	case "Meta-geoip0":
++		reader.databaseType = typeMetaV0
++	default:
++		reader.databaseType = typeMaxmind
++	}
++	return reader
++}
++
+ func LoadFromBytes(buffer []byte) {
+-	ipOnce.Do(func() {
+-		mmdb, err := maxminddb.FromBytes(buffer)
+-		if err != nil {
+-			log.Fatalln("Can't load mmdb: %s", err.Error())
+-		}
+-		ipReader = IPReader{Reader: mmdb}
+-		switch mmdb.Metadata.DatabaseType {
+-		case "sing-geoip":
+-			ipReader.databaseType = typeSing
+-		case "Meta-geoip0":
+-			ipReader.databaseType = typeMetaV0
+-		default:
+-			ipReader.databaseType = typeMaxmind
+-		}
+-	})
++	loadMutex.Lock()
++	defer loadMutex.Unlock()
++	if ipReader.Load() != nil {
++		return
++	}
++	mmdb, err := maxminddb.FromBytes(buffer)
++	if err != nil {
++		log.Fatalln("Can't load mmdb: %s", err.Error())
++	}
++	ipReader.Store(newIPReader(mmdb))
+ }
+ 
+ func Verify(path string) bool {
+@@ -52,45 +60,77 @@ func Verify(path string) bool {
+ }
+ 
+ func IPInstance() IPReader {
+-	ipOnce.Do(func() {
+-		mmdbPath := C.Path.MMDB()
+-		log.Infoln("Load MMDB file: %s", mmdbPath)
+-		mmdb, err := maxminddb.Open(mmdbPath)
+-		if err != nil {
+-			log.Fatalln("Can't load MMDB: %s", err.Error())
+-		}
+-		ipReader = IPReader{Reader: mmdb}
+-		switch mmdb.Metadata.DatabaseType {
+-		case "sing-geoip":
+-			ipReader.databaseType = typeSing
+-		case "Meta-geoip0":
+-			ipReader.databaseType = typeMetaV0
+-		default:
+-			ipReader.databaseType = typeMaxmind
+-		}
+-	})
+-
+-	return ipReader
++	if reader := ipReader.Load(); reader != nil {
++		return *reader
++	}
++	loadMutex.Lock()
++	defer loadMutex.Unlock()
++	if reader := ipReader.Load(); reader != nil {
++		return *reader
++	}
++	mmdbPath := C.Path.MMDB()
++	log.Infoln("Load MMDB file: %s", mmdbPath)
++	mmdb, err := maxminddb.Open(mmdbPath)
++	if err != nil {
++		log.Fatalln("Can't load MMDB: %s", err.Error())
++	}
++	reader := newIPReader(mmdb)
++	ipReader.Store(reader)
++	return *reader
+ }
+ 
+ func ASNInstance() ASNReader {
+-	asnOnce.Do(func() {
+-		ASNPath := C.Path.ASN()
+-		log.Infoln("Load ASN file: %s", ASNPath)
+-		asn, err := maxminddb.Open(ASNPath)
+-		if err != nil {
+-			log.Fatalln("Can't load ASN: %s", err.Error())
+-		}
+-		asnReader = ASNReader{Reader: asn}
+-	})
++	if reader := asnReader.Load(); reader != nil {
++		return *reader
++	}
++	loadMutex.Lock()
++	defer loadMutex.Unlock()
++	if reader := asnReader.Load(); reader != nil {
++		return *reader
++	}
++	ASNPath := C.Path.ASN()
++	log.Infoln("Load ASN file: %s", ASNPath)
++	asn, err := maxminddb.Open(ASNPath)
++	if err != nil {
++		log.Fatalln("Can't load ASN: %s", err.Error())
++	}
++	reader := &ASNReader{Reader: asn}
++	asnReader.Store(reader)
++	return *reader
++}
+ 
+-	return asnReader
++// ReloadIP opens the database at path for the lookups from now on. A lookup in
++// progress keeps the old one, which maxminddb unmaps once nobody holds it. After
++// an error the old one stays.
++func ReloadIP(path string) error {
++	mmdb, err := maxminddb.Open(path)
++	if err != nil {
++		return err
++	}
++	ipReader.Store(newIPReader(mmdb))
++	return nil
+ }
+ 
+-func ReloadIP() {
+-	mihomoOnce.Reset(&ipOnce)
++// ReloadASN is ReloadIP for the ASN database.
++func ReloadASN(path string) error {
++	asn, err := maxminddb.Open(path)
++	if err != nil {
++		return err
++	}
++	asnReader.Store(&ASNReader{Reader: asn})
++	return nil
+ }
+ 
+-func ReloadASN() {
+-	mihomoOnce.Reset(&asnOnce)
++// CloseIP closes the database; the next lookup opens the file again.
++func CloseIP() {
++	if reader := ipReader.Swap(nil); reader != nil {
++		_ = reader.Reader.Close()
++	}
++}
++
++// CloseASN is CloseIP for the ASN database.
++func CloseASN() {
++	if reader := asnReader.Swap(nil); reader != nil {
++		_ = reader.Reader.Close()
++	}
+ }
+diff --git a/component/mmdb/reader.go b/component/mmdb/reader.go
+index 42e500c9..02e15bd2 100644
+--- a/component/mmdb/reader.go
++++ b/component/mmdb/reader.go
+@@ -3,6 +3,7 @@ package mmdb
+ import (
+ 	"fmt"
+ 	"net"
++	"runtime"
+ 	"strings"
+ 
+ 	"github.com/metacubex/mihomo/log"
+@@ -35,6 +36,8 @@ type IPInfo struct {
+ }
+ 
+ func (r IPReader) LookupCode(ipAddress net.IP) []string {
++	// ClashFest core patch 0066: a replaced database is unmapped when it is collected
++	defer runtime.KeepAlive(r.Reader)
+ 	switch r.databaseType {
+ 	case typeMaxmind:
+ 		var country geoip2Country
+@@ -73,6 +76,8 @@ func (r IPReader) LookupCode(ipAddress net.IP) []string {
+ }
+ 
+ func (r ASNReader) LookupASN(ip net.IP) (string, string) {
++	// ClashFest core patch 0066: a replaced database is unmapped when it is collected
++	defer runtime.KeepAlive(r.Reader)
+ 	switch r.Metadata.DatabaseType {
+ 	case "GeoLite2-ASN", "DBIP-ASN-Lite (compat=GeoLite2-ASN)":
+ 		var result GeoLite2
+diff --git a/component/updater/stale_geo.go b/component/updater/stale_geo.go
+new file mode 100644
+index 00000000..85b47a7f
+--- /dev/null
++++ b/component/updater/stale_geo.go
+@@ -0,0 +1,106 @@
++package updater
++
++// ClashFest core patch 0066: updates driven by the app.
++//
++// RegisterGeoUpdater starts a ticker that asks nobody. An app that has to look
++// at the network first asks here how old the databases are and starts the update
++// itself; GeoAutoUpdate and GeoUpdateInterval say what the profile wants.
++
++import (
++	"context"
++	"errors"
++	"os"
++	"time"
++
++	"github.com/metacubex/mihomo/component/geodata"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// ErrNoDatabase is an update with nothing to update.
++var ErrNoDatabase = errors.New("no geodata database is in use")
++
++type database struct {
++	asset  geodata.AssetType
++	path   string
++	update func(ctx context.Context) error
++}
++
++func usedDatabases() (used []database) {
++	if geodata.GeoIpEnable() {
++		if geodata.GeodataMode() {
++			used = append(used, database{geodata.AssetGeoIP, C.Path.GeoIP(), updateGeoIp})
++		} else {
++			used = append(used, database{geodata.AssetMMDB, C.Path.MMDB(), updateMMDB})
++		}
++	}
++	if geodata.ASNEnable() {
++		used = append(used, database{geodata.AssetASN, C.Path.ASN(), updateASN})
++	}
++	if geodata.GeoSiteEnable() {
++		used = append(used, database{geodata.AssetGeoSite, C.Path.GeoSite(), updateGeoSite})
++	}
++	return used
++}
++
++func databasesOnDisk() (present []database) {
++	for _, d := range []database{
++		{geodata.AssetGeoIP, C.Path.GeoIP(), updateGeoIp},
++		{geodata.AssetMMDB, C.Path.MMDB(), updateMMDB},
++		{geodata.AssetASN, C.Path.ASN(), updateASN},
++		{geodata.AssetGeoSite, C.Path.GeoSite(), updateGeoSite},
++	} {
++		if _, err := os.Stat(d.path); err == nil {
++			present = append(present, d)
++		}
++	}
++	return present
++}
++
++// pinned says that geox-sha256 fixes the content and the file is there: the
++// engine checked it when it loaded the config.
++func (d database) pinned() bool {
++	_, err := os.Stat(d.path)
++	return err == nil && geodata.Pinned(d.asset)
++}
++
++// dueIn is the time until the database is as old as interval, 0 when it is or
++// its age cannot be told (missing, or dated in the future).
++func (d database) dueIn(interval time.Duration, now time.Time) time.Duration {
++	info, err := os.Stat(d.path)
++	if err != nil {
++		return 0
++	}
++	age := now.Sub(info.ModTime())
++	if age < 0 || age >= interval {
++		return 0
++	}
++	return interval - age
++}
++
++// GeoUpdateDueIn is the time until the first database the running config uses
++// is as old as interval. ok is false when there is nothing to update.
++func GeoUpdateDueIn(interval time.Duration) (due time.Duration, ok bool) {
++	now := time.Now()
++	for _, d := range usedDatabases() {
++		if d.pinned() {
++			continue
++		}
++		if in := d.dueIn(interval, now); !ok || in < due {
++			due, ok = in, true
++		}
++	}
++	return due, ok
++}
++
++// UpdateStaleGeoDatabases updates the databases the running config uses that
++// are at least as old as interval. ctx ends it.
++func UpdateStaleGeoDatabases(ctx context.Context, interval time.Duration) error {
++	now := time.Now()
++	var stale []database
++	for _, d := range usedDatabases() {
++		if !d.pinned() && d.dueIn(interval, now) == 0 {
++			stale = append(stale, d)
++		}
++	}
++	return updateDatabases(ctx, stale)
++}
+diff --git a/component/updater/stale_geo_test.go b/component/updater/stale_geo_test.go
+new file mode 100644
+index 00000000..d1f1b367
+--- /dev/null
++++ b/component/updater/stale_geo_test.go
+@@ -0,0 +1,230 @@
++package updater
++
++import (
++	"context"
++	"errors"
++	"net"
++	"os"
++	"runtime"
++	"sort"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/component/geodata"
++	"github.com/metacubex/mihomo/component/geodata/router"
++	"github.com/metacubex/mihomo/component/mmdb"
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/stretchr/testify/require"
++	"google.golang.org/protobuf/proto"
++)
++
++func siteDatabase(t *testing.T, domain string) []byte {
++	t.Helper()
++	data, err := proto.Marshal(&router.GeoSiteList{Entry: []*router.GeoSite{{
++		CountryCode: "CN", Domain: []*router.Domain{{Type: router.Domain_Domain, Value: domain}},
++	}}})
++	require.NoError(t, err)
++	return data
++}
++
++// ipDatabase is an MMDB in the format of geoip.metadb that answers code for every address.
++func ipDatabase(code string) []byte {
++	str := func(s string) []byte { return append([]byte{2<<5 | byte(len(s))}, s...) }
++	num := func(kind byte, v byte) []byte { return []byte{kind<<5 | 1, v} } // uint16 5, uint32 6
++	out := []byte{0, 0, 17, 0, 0, 17}                                       // one node, both records at the first datum
++	out = append(out, make([]byte, 16)...)
++	out = append(out, str(code)...)
++	out = append(out, "\xAB\xCD\xEFMaxMind.com"...)
++	fields := map[string][]byte{
++		"binary_format_major_version": num(5, 2),
++		"node_count":                  num(6, 1),
++		"record_size":                 num(5, 24),
++		"ip_version":                  num(5, 4),
++		"database_type":               str("Meta-geoip0"),
++	}
++	out = append(out, 7<<5|byte(len(fields)))
++	for key, value := range fields {
++		out = append(append(out, str(key)...), value...)
++	}
++	return out
++}
++
++type source struct {
++	mu    sync.Mutex
++	asked []string
++	data  map[geodata.AssetType][]byte
++}
++
++func (s *source) fetch(ctx context.Context, asset geodata.AssetType, _ string, accept func([]byte) error) error {
++	s.mu.Lock()
++	s.asked = append(s.asked, string(asset))
++	data := s.data[asset]
++	s.mu.Unlock()
++	if data == nil {
++		<-ctx.Done()
++		return context.Cause(ctx)
++	}
++	return accept(data)
++}
++
++func (s *source) take() []string {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	asked := s.asked
++	s.asked = nil
++	sort.Strings(asked)
++	return asked
++}
++
++func setup(t *testing.T, usage geodata.Usage) *source {
++	t.Helper()
++	oldHome, oldUsage, oldMode := C.Path.HomeDir(), geodata.SwapUsage(usage), geodata.GeodataMode()
++	C.SetHomeDir(t.TempDir())
++	geodata.SetGeodataMode(false)
++	s := &source{data: map[geodata.AssetType][]byte{}}
++	geodata.SetFetcher(s.fetch)
++	t.Cleanup(func() {
++		mmdb.CloseIP()
++		C.SetHomeDir(oldHome)
++		geodata.SwapUsage(oldUsage)
++		geodata.SetGeodataMode(oldMode)
++		geodata.SetFetcher(nil)
++		geodata.SetVerificationPolicy(geodata.VerificationPolicy{})
++	})
++	return s
++}
++
++func store(t *testing.T, path string, data []byte, age time.Duration) {
++	t.Helper()
++	require.NoError(t, os.WriteFile(path, data, 0o644))
++	at := time.Now().Add(-age)
++	require.NoError(t, os.Chtimes(path, at, at))
++}
++
++const day = 24 * time.Hour
++
++func TestOnlyUsedAndStaleDatabasesAreUpdated(t *testing.T) {
++	s := setup(t, geodata.Usage{GeoIP: true, GeoSite: true})
++	s.data[geodata.AssetGeoSite] = siteDatabase(t, "new.example")
++	s.data[geodata.AssetMMDB] = ipDatabase("de")
++	store(t, C.Path.GeoSite(), siteDatabase(t, "old.example"), 2*day)
++	store(t, C.Path.MMDB(), ipDatabase("cn"), time.Hour)
++	store(t, C.Path.ASN(), []byte("old, but no rule uses it"), 90*day)
++	store(t, C.Path.GeoIP(), []byte("old, but of the other mode"), 90*day)
++
++	due, ok := GeoUpdateDueIn(day)
++	require.True(t, ok)
++	require.Zero(t, due)
++	require.NoError(t, UpdateStaleGeoDatabases(context.Background(), day))
++	require.Equal(t, []string{"geosite"}, s.take())
++	got, err := os.ReadFile(C.Path.GeoSite())
++	require.NoError(t, err)
++	require.Equal(t, s.data[geodata.AssetGeoSite], got)
++
++	due, ok = GeoUpdateDueIn(day)
++	require.True(t, ok)
++	require.InDelta(t, 23*time.Hour, due, float64(time.Minute), "the other one is an hour old")
++	require.NoError(t, UpdateStaleGeoDatabases(context.Background(), day))
++	require.Empty(t, s.take())
++}
++
++// The source has nothing newer: the file stays and is not asked for again until
++// the interval is over.
++func TestUnchangedDatabaseIsCurrent(t *testing.T) {
++	s := setup(t, geodata.Usage{GeoSite: true})
++	s.data[geodata.AssetGeoSite] = siteDatabase(t, "same.example")
++	store(t, C.Path.GeoSite(), s.data[geodata.AssetGeoSite], 3*day)
++	require.NoError(t, UpdateStaleGeoDatabases(context.Background(), day))
++	require.Equal(t, []string{"geosite"}, s.take())
++	due, ok := GeoUpdateDueIn(day)
++	require.True(t, ok)
++	require.InDelta(t, day, due, float64(time.Minute))
++}
++
++func TestNothingIsDueWithoutUseOrWithPin(t *testing.T) {
++	s := setup(t, geodata.Usage{})
++	store(t, C.Path.GeoSite(), siteDatabase(t, "a.example"), 9*day)
++	_, ok := GeoUpdateDueIn(day)
++	require.False(t, ok)
++
++	geodata.SwapUsage(geodata.Usage{GeoSite: true})
++	geodata.SetVerificationPolicy(geodata.VerificationPolicy{GeoSite: string(make([]byte, 64))})
++	_, ok = GeoUpdateDueIn(day)
++	require.False(t, ok)
++	require.NoError(t, UpdateStaleGeoDatabases(context.Background(), day))
++	require.Empty(t, s.take())
++}
++
++func TestDatabaseFromTheFutureIsDue(t *testing.T) {
++	setup(t, geodata.Usage{GeoSite: true})
++	store(t, C.Path.GeoSite(), siteDatabase(t, "a.example"), -400*day)
++	due, ok := GeoUpdateDueIn(day)
++	require.True(t, ok)
++	require.Zero(t, due)
++}
++
++func TestUpdateOnRequest(t *testing.T) {
++	s := setup(t, geodata.Usage{})
++	require.ErrorIs(t, UpdateGeoDatabases(), ErrNoDatabase)
++
++	// no config is loaded: what is there
++	s.data[geodata.AssetGeoSite] = siteDatabase(t, "a.example")
++	store(t, C.Path.GeoSite(), siteDatabase(t, "b.example"), 0)
++	require.NoError(t, UpdateGeoDatabases())
++	require.Equal(t, []string{"geosite"}, s.take())
++}
++
++func TestStaleUpdateCanBeEnded(t *testing.T) {
++	setup(t, geodata.Usage{GeoSite: true}) // the source never answers
++	old := siteDatabase(t, "old.example")
++	store(t, C.Path.GeoSite(), old, 2*day)
++	reason := errors.New("metered")
++	ctx, cancel := context.WithCancelCause(context.Background())
++	time.AfterFunc(20*time.Millisecond, func() { cancel(reason) })
++	require.ErrorIs(t, UpdateStaleGeoDatabases(ctx, day), reason)
++	got, err := os.ReadFile(C.Path.GeoSite())
++	require.NoError(t, err)
++	require.Equal(t, old, got)
++}
++
++// Rules look addresses up while the database is replaced under them.
++func TestLookupsGoOnDuringUpdate(t *testing.T) {
++	if runtime.GOOS == "windows" {
++		t.Skip("a mapped file is closed first there")
++	}
++	s := setup(t, geodata.Usage{GeoIP: true})
++	store(t, C.Path.MMDB(), ipDatabase("cn"), 2*day)
++	require.Equal(t, []string{"cn"}, mmdb.IPInstance().LookupCode(net.IPv4(1, 1, 1, 1)))
++
++	stop, done := make(chan struct{}), make(chan string, 4)
++	for i := 0; i < cap(done); i++ {
++		go func() {
++			for {
++				select {
++				case <-stop:
++					done <- ""
++					return
++				default:
++				}
++				if codes := mmdb.IPInstance().LookupCode(net.IPv4(1, 1, 1, 1)); len(codes) != 1 || len(codes[0]) != 2 {
++					done <- "a lookup had no answer"
++					return
++				}
++			}
++		}()
++	}
++	for i := 0; i < 50; i++ {
++		s.mu.Lock()
++		s.data[geodata.AssetMMDB] = ipDatabase([]string{"de", "fr"}[i%2])
++		s.mu.Unlock()
++		require.NoError(t, UpdateStaleGeoDatabases(context.Background(), 0))
++		runtime.GC()
++	}
++	close(stop)
++	for i := 0; i < cap(done); i++ {
++		require.Empty(t, <-done)
++	}
++	require.Equal(t, []string{"fr"}, mmdb.IPInstance().LookupCode(net.IPv4(1, 1, 1, 1)))
++}
+diff --git a/component/updater/update_geo.go b/component/updater/update_geo.go
+index b06fc33b..c9834149 100644
+--- a/component/updater/update_geo.go
++++ b/component/updater/update_geo.go
+@@ -1,6 +1,7 @@
+ package updater
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"os"
+@@ -45,14 +46,16 @@ func SetGeoUpdateInterval(newGeoUpdateInterval int) {
+ // another one; replace runs the write between closing and reopening the old
+ // file (ClashFest core patch 0054: one way to download, check and store a
+ // database, geodata.Fetch, for the first download and for updates).
+-func updateDatabase(asset geodata.AssetType, url, path string, replace func(write func() error) error) error {
++func updateDatabase(ctx context.Context, asset geodata.AssetType, url, path string, replace func(write func() error) error) error {
+ 	var oldHash utils.HashType
+ 	if buf, err := os.ReadFile(path); err == nil {
+ 		oldHash = utils.MakeHash(buf)
+ 	}
+-	err := geodata.Fetch(asset, url, func(data []byte) error {
++	err := geodata.Fetch(ctx, asset, url, func(data []byte) error {
+ 		if oldHash.Equal(utils.MakeHash(data)) { // same hash, ignored
+-			return nil
++			// ClashFest core patch 0066: it is current as of now, not due again at once
++			now := time.Now()
++			return os.Chtimes(path, now, now)
+ 		}
+ 		return replace(func() error { return geodata.WriteDatabase(path, data) })
+ 	})
+@@ -62,79 +65,89 @@ func updateDatabase(asset geodata.AssetType, url, path string, replace func(writ
+ 	return nil
+ }
+ 
+-func UpdateMMDB() error {
+-	return updateDatabase(geodata.AssetMMDB, geodata.MmdbUrl(), C.Path.MMDB(), func(write func() error) error {
+-		defer mmdb.ReloadIP()
+-		mmdb.IPInstance().Reader.Close() //  mmdb is loaded with mmap, so it needs to be closed before overwriting the file
+-		return write()
++func UpdateMMDB() error { return updateMMDB(context.Background()) }
++
++func UpdateASN() error { return updateASN(context.Background()) }
++
++func UpdateGeoIp() error { return updateGeoIp(context.Background()) }
++
++func UpdateGeoSite() error { return updateGeoSite(context.Background()) }
++
++func updateMMDB(ctx context.Context) error {
++	path := C.Path.MMDB()
++	return updateDatabase(ctx, geodata.AssetMMDB, geodata.MmdbUrl(), path, func(write func() error) error {
++		return replaceMMDB(write, mmdb.CloseIP, func() error { return mmdb.ReloadIP(path) })
+ 	})
+ }
+ 
+-func UpdateASN() error {
+-	return updateDatabase(geodata.AssetASN, geodata.ASNUrl(), C.Path.ASN(), func(write func() error) error {
+-		defer mmdb.ReloadASN()
+-		mmdb.ASNInstance().Reader.Close() //  mmdb is loaded with mmap, so it needs to be closed before overwriting the file
+-		return write()
++func updateASN(ctx context.Context) error {
++	path := C.Path.ASN()
++	return updateDatabase(ctx, geodata.AssetASN, geodata.ASNUrl(), path, func(write func() error) error {
++		return replaceMMDB(write, mmdb.CloseASN, func() error { return mmdb.ReloadASN(path) })
+ 	})
+ }
+ 
+-func UpdateGeoIp() error {
+-	return updateDatabase(geodata.AssetGeoIP, geodata.GeoIpUrl(), C.Path.GeoIP(), func(write func() error) error {
++// replaceMMDB writes a database that lookups have mapped. The old file stays
++// readable while the new one takes its name, except on Windows, which does not
++// replace a mapped file.
++func replaceMMDB(write func() error, unmap func(), reload func() error) error {
++	if runtime.GOOS == "windows" {
++		unmap()
++	}
++	if err := write(); err != nil {
++		return err
++	}
++	return reload()
++}
++
++func updateGeoIp(ctx context.Context) error {
++	return updateDatabase(ctx, geodata.AssetGeoIP, geodata.GeoIpUrl(), C.Path.GeoIP(), func(write func() error) error {
+ 		defer geodata.ClearGeoIPCache()
+ 		return write()
+ 	})
+ }
+ 
+-func UpdateGeoSite() error {
+-	return updateDatabase(geodata.AssetGeoSite, geodata.GeoSiteUrl(), C.Path.GeoSite(), func(write func() error) error {
++func updateGeoSite(ctx context.Context) error {
++	return updateDatabase(ctx, geodata.AssetGeoSite, geodata.GeoSiteUrl(), C.Path.GeoSite(), func(write func() error) error {
+ 		defer geodata.ClearGeoSiteCache()
+ 		return write()
+ 	})
+ }
+ 
+-func updateGeoDatabases() error {
+-	defer runtime.GC()
+-
+-	b := errgroup.Group{}
++var ErrGetDatabaseUpdateSkip = errors.New("GEO database is updating, skip")
+ 
+-	if geodata.GeoIpEnable() {
+-		if geodata.GeodataMode() {
+-			b.Go(UpdateGeoIp)
+-		} else {
+-			b.Go(UpdateMMDB)
++// UpdateGeoDatabases updates every database the config uses. While no config
++// uses any, those that are on the disk (ClashFest core patch 0066).
++func UpdateGeoDatabases() error {
++	databases := usedDatabases()
++	if len(databases) == 0 {
++		if databases = databasesOnDisk(); len(databases) == 0 {
++			return ErrNoDatabase
+ 		}
+ 	}
+-
+-	if geodata.ASNEnable() {
+-		b.Go(UpdateASN)
+-	}
+-
+-	if geodata.GeoSiteEnable() {
+-		b.Go(UpdateGeoSite)
+-	}
+-
+-	return b.Wait()
++	return updateDatabases(context.Background(), databases)
+ }
+ 
+-var ErrGetDatabaseUpdateSkip = errors.New("GEO database is updating, skip")
+-
+-func UpdateGeoDatabases() error {
+-	log.Infoln("[GEO] Start updating GEO database")
+-
+-	if updatingGeo.Load() {
++func updateDatabases(ctx context.Context, databases []database) error {
++	if !updatingGeo.CompareAndSwap(false, true) {
+ 		return ErrGetDatabaseUpdateSkip
+ 	}
+-
+-	updatingGeo.Store(true)
+ 	defer updatingGeo.Store(false)
++	defer runtime.GC()
+ 
+-	log.Infoln("[GEO] Updating GEO database")
+-
+-	if err := updateGeoDatabases(); err != nil {
++	b := errgroup.Group{}
++	for _, d := range databases {
++		d := d
++		if d.pinned() {
++			continue
++		}
++		log.Infoln("[GEO] Updating %s database", d.asset)
++		b.Go(func() error { return d.update(ctx) })
++	}
++	if err := b.Wait(); err != nil {
+ 		log.Errorln("[GEO] update GEO database error: %s", err.Error())
+ 		return err
+ 	}
+-
+ 	return nil
+ }
+ 

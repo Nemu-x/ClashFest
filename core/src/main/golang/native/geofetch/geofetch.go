@@ -102,8 +102,8 @@ func (d *Downloader) Forget() {
 	clear(d.failures)
 }
 
-func (d *Downloader) begin() (context.Context, func()) {
-	ctx, cancel := context.WithCancelCause(context.Background())
+func (d *Downloader) begin(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
 	d.mu.Lock()
 	id := d.next
 	d.next++
@@ -118,7 +118,7 @@ func (d *Downloader) begin() (context.Context, func()) {
 }
 
 // Fetch implements geodata.Fetcher.
-func (d *Downloader) Fetch(asset geodata.AssetType, source string, accept func(data []byte) error) error {
+func (d *Downloader) Fetch(parent context.Context, asset geodata.AssetType, source string, accept func(data []byte) error) error {
 	key := string(asset) + " " + source
 	d.mu.Lock()
 	last, failed := d.failures[key]
@@ -127,7 +127,7 @@ func (d *Downloader) Fetch(asset geodata.AssetType, source string, accept func(d
 		return last.err
 	}
 
-	ctx, end := d.begin()
+	ctx, end := d.begin(parent)
 	defer end()
 	defer d.status.Store(nil)
 
@@ -161,6 +161,9 @@ func (d *Downloader) Fetch(asset geodata.AssetType, source string, accept func(d
 		}
 	}
 	err := fmt.Errorf("%s: %s: %w", Prefix, asset, reason(lastErr))
+	if parent.Err() != nil {
+		return err // ended by who asked for it, which says nothing about the sources
+	}
 	d.mu.Lock()
 	d.failures[key] = failure{err: err, at: time.Now()}
 	d.mu.Unlock()

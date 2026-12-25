@@ -4,6 +4,7 @@ import (
 	"io"
 
 	"github.com/metacubex/mihomo/component/ca"
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/config"
 
 	// config.ParseRawConfig declares temporaryUpdateGeneral via go:linkname;
@@ -58,11 +59,13 @@ func parseReadOnly(rawCfg *config.RawConfig) (*config.Config, error) {
 // ParseUnapplied is config.ParseRawConfig for a config that is only looked at.
 // A config with tls.ca-roots or tls.ca-denylist installs its root pool while it
 // is parsed (core patch 0047), and the config that is running needs its own
-// back.
+// back. The same goes for the list of geodata databases in use (0066).
 func ParseUnapplied(rawCfg *config.RawConfig) (*config.Config, error) {
 	running := ca.CurrentRoots()
+	usage := geodata.SwapUsage(geodata.Usage{})
 	cfg, err := config.ParseRawConfig(rawCfg)
 	ca.SwapRoots(running)
+	geodata.SwapUsage(usage)
 	return cfg, err
 }
 

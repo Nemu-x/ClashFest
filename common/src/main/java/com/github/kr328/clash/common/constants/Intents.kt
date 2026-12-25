@@ -23,6 +23,7 @@ object Intents {
     val ACTION_PROFILE_SCHEDULE_UPDATES = "$packageName.intent.action.SCHEDULE_UPDATES"
     val ACTION_PROFILE_LOADED = "$packageName.intent.action.PROFILE_LOADED"
     val ACTION_OVERRIDE_CHANGED = "$packageName.intent.action.OVERRIDE_CHANGED"
+    val ACTION_GEO_UPDATE_SETTINGS_CHANGED = "$packageName.intent.action.GEO_UPDATE_SETTINGS_CHANGED"
     val ACTION_CONNECTIONS_CHANGED = "$packageName.intent.action.CONNECTIONS_CHANGED"
     /** A selector was patched (ClashManager.patchSelector); the notification re-resolves its node. */
     val ACTION_PROXY_SELECTION_CHANGED = "$packageName.intent.action.PROXY_SELECTION_CHANGED"

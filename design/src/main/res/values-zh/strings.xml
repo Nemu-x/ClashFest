@@ -128,6 +128,9 @@
     <string name="geo_update_action">更新 GeoIP/GeoSite</string>
     <string name="geo_update_progress">正在下载 GeoIP 和 GeoSite…</string>
     <string name="geo_update_success">GeoIP/GeoSite 已更新</string>
+    <string name="geo_update_nothing">没有配置使用地理数据库，设备上也没有数据库</string>
+    <string name="geo_update_over_metered">使用移动数据进行后台更新</string>
+    <string name="geo_update_over_metered_summary">适用于要求保持数据库更新的配置（geo-auto-update）。关闭时仅在不按流量计费的网络下更新。漫游时从不更新。</string>
     <string name="import_local_geo_databases">导入本地地理库</string>
     <string name="advanced_settings">高级</string>
     <string name="show_traffic">显示流量</string>

@@ -16,6 +16,9 @@ object Bridge {
     external fun nativeUpdateGeoDatabases(geoIp: String, geoSite: String, mmdb: String): String?
     external fun nativeQueryGeoDownload(): String
     external fun nativeCancelGeoDownload()
+    external fun nativeQueryGeoUpdateDue(): Long
+    external fun nativeUpdateStaleGeo(completable: CompletableDeferred<Unit>)
+    external fun nativeCancelGeoUpdate()
     external fun nativeSetPowerMode(mode: Int)
     external fun nativeQueryTunnelState(): String
     external fun nativeQueryTrafficNow(): Long

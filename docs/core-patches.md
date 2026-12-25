@@ -1219,6 +1219,27 @@ YouTube app sends one QUIC packet per server instead of five.
 
 Origin: own code. Tests: `listener/sing_tun`, `tunnel`. Delete if upstream answers rejected UDP.
 
+### 0066 Geodata updates driven by the app
+
+The engine's own updater is a ticker that never looks at the network, and only the desktop `main` starts it, so
+`geo-auto-update: true` did nothing here. The app starts the updates now (`GeoUpdateModule`), and the core tells it:
+
+- how long until a database is as old as `geo-update-interval`, and it updates only those that are due. A database
+  the running config does not use is not looked at (what other profiles asked for while they were checked no longer
+  counts), nor is one that `geox-sha256` pins;
+- an update can be ended without touching a download that a profile waits for;
+- a source with nothing newer marks the database as current; its date stayed old, so every start downloaded it again;
+- rules look up MMDB and ASN while the file is replaced. The database was closed before the write, and a rule could
+  ask a closed one. If the new one cannot be opened, the old one stays instead of ending the process.
+
+An update on request with no profile running takes the databases on the device, and says so if there are none.
+
+The app adds: only while the VPN runs, only over an unmetered network unless the setting allows metered ones, never
+in roaming, 30 s after the network came up, and after a failure 15 minutes later, doubling up to 8 hours.
+
+Origin: own code. Tests: `component/updater`, `component/geodata`, `cfa/native/geofetch`, `cfa/native/snapshot`,
+`GeoUpdatePlanTest`.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

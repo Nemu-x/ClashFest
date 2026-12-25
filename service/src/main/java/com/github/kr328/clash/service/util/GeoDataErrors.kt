@@ -16,6 +16,10 @@ object GeoDataErrors {
 
     fun isCancelled(message: String?): Boolean = message?.contains(CANCELLED) == true
 
+    /** An update asked for while no database is in use or on the device: `ErrNoDatabase` of core patch 0066. */
+    fun isNothingToUpdate(message: String?): Boolean =
+        message?.contains("no geodata database is in use") == true
+
     /** What the engine says after the marker: the database and the reason. */
     fun detail(message: String): String =
         message.substringAfter(MARKER).trimStart(':', ' ')

@@ -4,6 +4,9 @@ package main
 import "C"
 
 import (
+	"fmt"
+	"unsafe"
+
 	"cfa/native/app"
 
 	"github.com/metacubex/mihomo/component/geodata"
@@ -46,4 +49,48 @@ func queryGeoDownload() *C.char {
 func cancelGeoDownload() {
 	defer guard("cancelGeoDownload")()
 	app.GeoDownloader.Cancel()
+}
+
+// queryGeoUpdateDue is the time in milliseconds until a database of the running
+// profile is due for an update, -1 when none ever is.
+//
+//export queryGeoUpdateDue
+func queryGeoUpdateDue() C.longlong {
+	defer guard("queryGeoUpdateDue")()
+	due, ok := app.GeoUpdateDueIn()
+	if !ok {
+		return -1
+	}
+	return C.longlong(due.Milliseconds())
+}
+
+//export updateStaleGeo
+func updateStaleGeo(completable unsafe.Pointer) {
+	update := app.StaleGeoUpdate()
+	go func() {
+		completed := false
+		defer func() {
+			if r := recover(); r != nil {
+				logRecover("updateStaleGeo", r)
+				if !completed {
+					C.complete(completable, marshalString(fmt.Sprintf("native panic: %v", r)))
+				}
+			}
+		}()
+
+		err := update()
+
+		if err != nil {
+			C.complete(completable, marshalString(err.Error()))
+		} else {
+			C.complete(completable, nil)
+		}
+		completed = true
+	}()
+}
+
+//export cancelGeoUpdate
+func cancelGeoUpdate() {
+	defer guard("cancelGeoUpdate")()
+	app.CancelGeoUpdate()
 }

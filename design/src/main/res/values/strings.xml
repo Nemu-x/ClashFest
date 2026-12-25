@@ -71,6 +71,9 @@ Presets only change <b>where</b> files are downloaded from (CDN / host). It is s
     <string name="geo_update_action">Update GeoIP/GeoSite</string>
     <string name="geo_update_progress">Downloading GeoIP and GeoSite…</string>
     <string name="geo_update_success">GeoIP/GeoSite updated</string>
+    <string name="geo_update_nothing">No profile uses a geo database, and none is on the device</string>
+    <string name="geo_update_over_metered">Background updates over mobile data</string>
+    <string name="geo_update_over_metered_summary">For profiles that ask to keep their databases up to date (geo-auto-update). Off: only over unmetered networks. Never in roaming.</string>
     <string name="import_local_geo_databases">Import local geo databases</string>
     <string name="advanced_settings">Advanced</string>
     <string name="help">Help</string>

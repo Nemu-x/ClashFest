@@ -68,7 +68,7 @@ func TestBrokenMirrorsArePassedOver(t *testing.T) {
 		return serve("good")
 	}, direct)
 	var got []byte
-	if err := d.Fetch(geodata.AssetGeoSite, source, acceptGood(&got)); err != nil {
+	if err := d.Fetch(context.Background(), geodata.AssetGeoSite, source, acceptGood(&got)); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, []byte("good")) || !reflect.DeepEqual(asked, Mirrors(source)) {
@@ -89,18 +89,18 @@ func TestFailureIsRememberedBriefly(t *testing.T) {
 		return nil, 0, errors.New("no route")
 	}, tunnelled)
 	accept := func([]byte) error { return nil }
-	err := d.Fetch(geodata.AssetMMDB, source, accept)
+	err := d.Fetch(context.Background(), geodata.AssetMMDB, source, accept)
 	if err == nil || !strings.HasPrefix(err.Error(), Prefix+": mmdb: no route") {
 		t.Fatal(err)
 	}
 	if calls != 6 || directCalls != 3 {
 		t.Fatalf("%d calls, %d direct", calls, directCalls)
 	}
-	if again := d.Fetch(geodata.AssetMMDB, source, accept); again == nil || calls != 6 {
+	if again := d.Fetch(context.Background(), geodata.AssetMMDB, source, accept); again == nil || calls != 6 {
 		t.Fatalf("asked again: %v, %d calls", again, calls)
 	}
 	d.Forget()
-	_ = d.Fetch(geodata.AssetMMDB, source, accept)
+	_ = d.Fetch(context.Background(), geodata.AssetMMDB, source, accept)
 	if calls != 12 {
 		t.Fatalf("not asked after Forget: %d calls", calls)
 	}
@@ -124,7 +124,7 @@ func TestCancelStopsAtOnce(t *testing.T) {
 	}, tunnelled)
 	done := make(chan error, 1)
 	go func() {
-		done <- d.Fetch(geodata.AssetASN, source, func([]byte) error { t.Error("accepted half a file"); return nil })
+		done <- d.Fetch(context.Background(), geodata.AssetASN, source, func([]byte) error { t.Error("accepted half a file"); return nil })
 	}()
 	<-reading
 	if s := d.Status(); s == nil || s.Received != 4 || s.Total != 100 || s.Asset != "asn" {
@@ -138,5 +138,27 @@ func TestCancelStopsAtOnce(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("not cancelled")
+	}
+}
+
+// An update that is ended by its own context is not a failure of the sources.
+func TestEndedUpdateIsNotRemembered(t *testing.T) {
+	ended := errors.New("the network is metered now")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	calls := 0
+	d := New(func(ctx context.Context, _ string, _ bool) (io.ReadCloser, int64, error) {
+		if calls++; calls == 1 {
+			cancel(ended)
+			<-ctx.Done()
+			return nil, 0, ctx.Err()
+		}
+		return serve("good")
+	}, tunnelled)
+	var got []byte
+	if err := d.Fetch(ctx, geodata.AssetGeoSite, source, acceptGood(&got)); !errors.Is(err, ended) || calls != 1 {
+		t.Fatalf("%v after %d calls", err, calls)
+	}
+	if err := d.Fetch(context.Background(), geodata.AssetGeoSite, source, acceptGood(&got)); err != nil {
+		t.Fatal(err)
 	}
 }
