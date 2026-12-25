@@ -322,8 +322,8 @@ at config validation: an option the platform lacks fails the proxy instead of fa
 DIRECT. Kotlin decodes the adapter type as `Proxy.Type.Desync`;
 `cfa/native/features` references `outbound.NewDesync` and `C.Desync`.
 
-**Library version.** The patches and `core/src/main/golang/go.mod` pin desync `v0.3.0`
-(since 0058; before that `v0.2.1`). It carries the `presets` catalog the bridge serves (v0.2.0) and the
+**Library version.** The patches and `core/src/main/golang/go.mod` pin desync `v0.3.1`
+(since 0067; `v0.3.0` came with 0058). It carries the `presets` catalog the bridge serves (v0.2.0) and the
 Android fix of v0.2.1: apps may not read `SIOCOUTQNSD`, so `split-wait: sent`, `disorder` and `fake` read unsent bytes from `TCP_INFO`
 (Linux 4.6+) and are decided per socket. `PlatformCapabilities()` lists them in `Conditional`; the
 outbound (0021) accepts them and notes that they are verified per connection, and a socket
@@ -1239,6 +1239,39 @@ in roaming, 30 s after the network came up, and after a failure 15 minutes later
 
 Origin: own code. Tests: `component/updater`, `component/geodata`, `cfa/native/geofetch`, `cfa/native/snapshot`,
 `GeoUpdatePlanTest`.
+
+### 0067 Desync v0.3.1, and a full fake queue is no failure
+
+- A `fake` whose hop limit reaches a server a few hops away replaces the ClientHello there. On Linux and Android
+  the library now sees it, fails that connection with `ErrFakeReachedServer` and sends the next ones to the same
+  network without a decoy. Two presets are new, `tlsrec-dense` and `tlsrec-dense-disorder-1`; the IDs and the order
+  of the others are unchanged (`TestCatalogKeepsItsIDs`), and neither repeats one of ours.
+- A delay test that ended with `ErrFakeBusy` waited behind the fakes of other connections. The proxy was marked as
+  failed for it; now its state and history stay as they were. The selector already treated the error that way.
+
+Origin: the health check is getmikan/Citrus#253 (Nemu-x). Tests: `adapter`, `cfa/native/desync`.
+
+### 0068 Desync: connect again when the fake reached the server
+
+The connections that find out that the decoy arrived are lost, so the first ones to a close server failed. The
+outbound now opens one more, with a new socket to the same address, and sends the ClientHello again. It does so
+once, and only for `ErrFakeReachedServer`: not after a timeout, a reset, a TLS error or a full queue, and not when
+the application has read anything. Data that follows the hello, such as TLS early data, is sent once.
+
+Measured with a test build of Citrus with this change on a Moto razr 40 over Wi-Fi, eight connections at a time to
+servers the decoy reaches: 41 of 48 with `fake`, against 12 of 48 with v0.3.0. Without desync it was 45 of 48, the
+rest being TCP timeouts of that network.
+
+**Known limit, [Nemu-x/desync#27](https://github.com/Nemu-x/desync/issues/27).** With a single `fake` and a round
+trip of about 20 to 28 ms, up to 1.6 % of the connections that start before the network is remembered are not
+recognized (none at 10 and 60 ms; Linux namespaces, not a real network). The write succeeds, the TLS handshake then
+fails, and the connection is not repeated, since nothing proves why. Later ones work. The likely cause is a delayed
+acknowledgement that meets the kernel's retransmission; it is not proven. `split` with `fake` had no such failure in
+2,700; after `disorder` the arrival sometimes cannot be proven either; Windows detects nothing. The fix belongs into
+the library and is planned for 0.3.2, so `fake.hold` and the timeouts keep their defaults here.
+
+Origin: getmikan/Citrus#252 (Nemu-x), with this core's dial options and loop detection. Tests: `adapter/outbound`,
+those with a real decoy on Linux only.
 
 ### Looked at and left out (2026-12-24)
 

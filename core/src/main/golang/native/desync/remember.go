@@ -12,10 +12,10 @@ import (
 )
 
 // The choices per network survive a restart in a file next to the config. A
-// key names the network, the strategies and the probes only as a hash; every
-// entry has a time of its own.
+// key names the network and the probes only as a hash; every entry has the
+// strategy it is about and a time of its own.
 
-const rememberVersion = 1
+const rememberVersion = 2
 
 type rememberedFile struct {
 	Version int                   `json:"version"`
@@ -24,6 +24,7 @@ type rememberedFile struct {
 
 type remembered struct {
 	Candidate string       `json:"candidate"`
+	Strategy  string       `json:"strategy"`
 	At        time.Time    `json:"at"`
 	Good      []netip.Addr `json:"good,omitempty"`
 	Bad       []netip.Addr `json:"bad,omitempty"`
@@ -63,7 +64,7 @@ func (s *selection) load(path string) {
 		} else {
 			facts.fill(r)
 		}
-		s.known[key] = memory{candidate: r.Candidate, facts: facts, at: r.At}
+		s.known[key] = memory{candidate: r.Candidate, strategy: r.Strategy, facts: facts, at: r.At}
 	}
 	s.forget()
 }
@@ -88,7 +89,7 @@ func (s *selection) save() {
 	}
 	f := rememberedFile{Version: rememberVersion, Routes: map[string]remembered{}}
 	for key, m := range s.known {
-		r := remembered{Candidate: m.candidate, At: m.at}
+		r := remembered{Candidate: m.candidate, Strategy: m.strategy, At: m.at}
 		m.facts.mu.Lock()
 		r.FactsAt = m.facts.at
 		r.Good, r.Bad = keys(m.facts.good), keys(m.facts.bad)
