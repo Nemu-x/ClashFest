@@ -13,7 +13,7 @@ import java.io.File
 object Bridge {
     external fun nativeReset()
     external fun nativeForceGc()
-    external fun nativeUpdateGeoDatabases(): String?
+    external fun nativeUpdateGeoDatabases(geoIp: String, geoSite: String, mmdb: String): String?
     external fun nativeQueryGeoDownload(): String
     external fun nativeCancelGeoDownload()
     external fun nativeSetPowerMode(mode: Int)

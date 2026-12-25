@@ -6,18 +6,23 @@ import "C"
 import (
 	"cfa/native/app"
 
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/updater"
 )
 
-// updateGeoDatabases downloads fresh GeoIP/GeoSite databases from the configured
-// geox-url into the data dir (mihomo's own UpdateGeoDatabases). Returns an empty
-// string on success, or the error message on failure.
+// updateGeoDatabases downloads fresh GeoIP/GeoSite databases from the given URLs
+// into the data dir (mihomo's own UpdateGeoDatabases). The loaded profile may
+// still name an earlier source. Returns an empty string on success, or the error
+// message on failure.
 //
 //export updateGeoDatabases
-func updateGeoDatabases() *C.char {
+func updateGeoDatabases(geoIP, geoSite, mmdb C.c_string) *C.char {
 	defer guard("updateGeoDatabases")()
 	// Asked for by the user: do not answer with a failure from a moment ago.
 	app.GeoDownloader.Forget()
+	geodata.SetGeoIpUrl(C.GoString(geoIP))
+	geodata.SetGeoSiteUrl(C.GoString(geoSite))
+	geodata.SetMmdbUrl(C.GoString(mmdb))
 	if err := updater.UpdateGeoDatabases(); err != nil {
 		return marshalString(err.Error())
 	}

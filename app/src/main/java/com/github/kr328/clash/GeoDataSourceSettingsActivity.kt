@@ -29,13 +29,14 @@ class GeoDataSourceSettingsActivity : BaseActivity<GeoDataSourceSettingsDesign>(
             customAsn = service.geoDataCustomAsn.takeIf { it.isNotBlank() },
         )
 
-        defer {
+        fun save() {
             service.geoDataSourcePreset = config.preset
             service.geoDataCustomGeoIp = config.customGeoIp?.trim().orEmpty()
             service.geoDataCustomGeoSite = config.customGeoSite?.trim().orEmpty()
             service.geoDataCustomMmdb = config.customMmdb?.trim().orEmpty()
             service.geoDataCustomAsn = config.customAsn?.trim().orEmpty()
         }
+        defer { save() }
 
         val design = GeoDataSourceSettingsDesign(this, config)
         setContentDesign(design)
@@ -47,8 +48,10 @@ class GeoDataSourceSettingsActivity : BaseActivity<GeoDataSourceSettingsDesign>(
                 }
                 design.requests.onReceive {
                     when (it) {
-                        GeoDataSourceSettingsDesign.Request.UpdateGeoDatabases ->
+                        GeoDataSourceSettingsDesign.Request.UpdateGeoDatabases -> {
+                            save()
                             launch { updateGeoDatabases(design) }
+                        }
                         else -> handleGeoImport(it)
                     }
                 }
