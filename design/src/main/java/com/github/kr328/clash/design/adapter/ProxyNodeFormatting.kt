@@ -74,7 +74,7 @@ internal fun protocolFamilyColor(typeName: String): Int = when (typeName.lowerca
     "tuic", "anytls", "masque", "shadowquic" -> R.color.proto_tuic
     "shadowsocks", "shadowsocksr", "snell", "socks5", "mieru", "sudoku", "ssh" ->
         R.color.proto_shadowsocks
-    "http", "gostrelay" -> R.color.proto_http
+    "http", "gostrelay", "naive" -> R.color.proto_http
     "wireguard", "trusttunnel", "tailscale", "zerotier", "easytier", "openvpn" -> R.color.proto_wireguard
     "direct", "desync" -> R.color.proto_tcp
     else -> R.color.proto_default
@@ -198,6 +198,6 @@ internal fun isEmojiLike(codePoint: Int): Boolean =
 /** Enum names, lowercased: QUIC-based outbounds, labelled "QUIC" instead of the default "TCP". */
 private val QUIC_PROTOCOLS = setOf("hysteria", "hysteria2", "tuic", "masque", "shadowquic")
 private val UDP_TUNNEL_PROTOCOLS = setOf("wireguard", "trusttunnel", "tailscale", "openvpn", "easytier")
-private val ALWAYS_TLS_PROTOCOLS = setOf("trojan", "anytls")
+private val ALWAYS_TLS_PROTOCOLS = setOf("trojan", "anytls", "naive")
 /** Enum names, lowercased: outbounds that never open a proxy connection of their own. */
 private val BUILTIN_OUTBOUNDS = setOf("direct", "reject", "rejectdrop", "pass", "passrule", "compatible")

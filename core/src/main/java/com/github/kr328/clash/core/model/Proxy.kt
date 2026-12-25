@@ -53,6 +53,7 @@ data class Proxy(
         Tailscale(false),
         ZeroTier(false),
         EasyTier(false),
+        Naive(false),
         GostRelay(false),
         Desync(false), // core patch 0021
 
