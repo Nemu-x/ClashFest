@@ -262,7 +262,21 @@ def main():
 <a href="{DL}/clashfest-alpha-x86.apk">x86 — 32-bit Intel</a></div>
 {dev_html}
 </div>
-<p class="muted">Links always point at the newest release. Minimum Android 5.0; the app checks for updates itself under <b>Settings → About &amp; updates</b>.</p>
+<p class="muted">Links always point at the newest release. Minimum Android 6.0; the app checks for updates itself under <b>Settings → About &amp; updates</b>.</p>
+
+<h2>What it does</h2>
+<div class="grid">
+<div class="card"><h3>🧭 Your subscription, untouched</h3>
+<p>Your own rules, DNS and scripts live next to the subscription and survive every update. Proxy groups show the icons the provider set.</p></div>
+<div class="card"><h3>🧩 Desync for services</h3>
+<p>YouTube, Discord and others can go directly, without a server: the app measures which strategy really delivers data and remembers it per network.</p></div>
+<div class="card"><h3>🕶 Current browser fingerprints</h3>
+<p>Generic names mean today's browsers (Chrome 155, Firefox 160). A Compatibility switch brings the older ones back.</p></div>
+<div class="card"><h3>🔋 Light on data and battery</h3>
+<p>Geo databases are downloaded only when a profile uses them, and server checks slow down while the screen is off.</p></div>
+</div>
+<p><a style="color:var(--accent)" href="https://github.com/{REPO}/wiki">User guide</a> ·
+<a style="color:var(--accent)" href="https://github.com/{REPO}/wiki/Operator-API">For providers: Operator API</a></p>
 
 <h2>Releases</h2>
 {releases_html}
