@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"cfa/native/app"
+	"cfa/native/snapshot"
 
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/config"
@@ -93,7 +94,7 @@ func Validate(path string) error {
 		return err
 	}
 
-	cfg, err := Parse(rawCfg)
+	cfg, err := snapshot.ParseUnapplied(rawCfg)
 	if err != nil {
 		log.Errorln("Validate %s: %s", path, err.Error())
 

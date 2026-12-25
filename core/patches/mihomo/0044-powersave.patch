@@ -1,0 +1,518 @@
+ClashFest core patch 0044: power modes for background work.
+Ported from Prizrak-Core 70d9da33 (legiz-ru, GPL-3.0), reduced and adapted.
+
+component/powersave holds one process-wide mode set by the app: Active,
+Background (screen off) or Idle (Doze). In Background group health checks run
+at most every 30 minutes, in Idle neither they nor provider refreshes run.
+Back in Active, whatever became overdue runs at once. Traffic, connections and
+keep-alives are never touched. The default is Active: nothing changes unless
+the app sets a mode.
+
+diff --git a/adapter/provider/healthcheck.go b/adapter/provider/healthcheck.go
+index ba484a8c..ff6969a9 100644
+--- a/adapter/provider/healthcheck.go
++++ b/adapter/provider/healthcheck.go
+@@ -9,6 +9,7 @@ import (
+ 	"github.com/metacubex/mihomo/common/atomic"
+ 	"github.com/metacubex/mihomo/common/singledo"
+ 	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/powersave"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ 
+@@ -37,6 +38,7 @@ type HealthCheck struct {
+ 	lazy           bool
+ 	expectedStatus utils.IntRanges[uint16]
+ 	lastTouch      atomic.TypedValue[time.Time]
++	lastCheck      atomic.TypedValue[time.Time]
+ 	singleDo       *singledo.Single[struct{}]
+ 	timeout        time.Duration
+ 	checker        Checker
+@@ -52,18 +54,34 @@ func (hc *HealthCheck) SetChecker(fn Checker) {
+ 	hc.checker = fn
+ }
+ 
++// backgroundInterval is how often, at most, the scheduled checks run while the
++// device is in powersave.Background (screen off). Checks after failed dials
++// (outboundgroup's onDialFailed) are not scheduled ones and run whatever the
++// mode, so a dead node is still left as before.
++const backgroundInterval = 30 * time.Minute
++
+ func (hc *HealthCheck) process() {
+ 	ticker := time.NewTicker(hc.interval)
+ 	go hc.check()
++	// missed: a scheduled check was held back by the power-save mode.
++	missed := false
+ 	for {
++		changed := powersave.Changed()
+ 		select {
+ 		case <-ticker.C:
+-			lastTouch := hc.lastTouch.Load()
+-			since := time.Since(lastTouch)
+-			if !hc.lazy || since < hc.interval {
+-				hc.check()
+-			} else {
+-				log.Debugln("Skip once health check because we are lazy")
++			if !hc.scheduledDue() {
++				missed = true
++				continue
++			}
++			missed = false
++			hc.scheduledCheck()
++		case <-changed:
++			// Back in use after a check was held back, and the last one is
++			// older than the interval: catch up once rather than wait for the
++			// next tick.
++			if missed && powersave.Current() == powersave.Active && time.Since(hc.lastCheck.Load()) >= hc.interval {
++				missed = false
++				hc.scheduledCheck()
+ 			}
+ 		case <-hc.ctx.Done():
+ 			ticker.Stop()
+@@ -72,6 +90,31 @@ func (hc *HealthCheck) process() {
+ 	}
+ }
+ 
++// scheduledDue says whether a tick's check may run in the current power-save
++// mode: always when active, every backgroundInterval with the screen off (half
++// a tick of slack, so a check landing a little early is not put off a whole
++// interval), never while the device is idle.
++func (hc *HealthCheck) scheduledDue() bool {
++	switch powersave.Current() {
++	case powersave.Background:
++		return time.Since(hc.lastCheck.Load())+hc.interval/2 >= backgroundInterval
++	case powersave.Idle:
++		return false
++	default:
++		return true
++	}
++}
++
++func (hc *HealthCheck) scheduledCheck() {
++	lastTouch := hc.lastTouch.Load()
++	since := time.Since(lastTouch)
++	if !hc.lazy || since < hc.interval {
++		hc.check()
++	} else {
++		log.Debugln("Skip once health check because we are lazy")
++	}
++}
++
+ func (hc *HealthCheck) setProxies(proxies []C.Proxy) {
+ 	hc.proxies = proxies
+ }
+@@ -141,6 +184,7 @@ func (hc *HealthCheck) check() {
+ 		log.Debugln("Start New Health Checking {%s}", id)
+ 		if hc.checker != nil {
+ 			hc.checker(hc.ctx, hc.url, hc.expectedStatus, hc.timeout)
++			hc.lastCheck.Store(time.Now())
+ 			log.Debugln("Finish A Health Checking {%s}", id)
+ 			return struct{}{}, nil
+ 		}
+@@ -158,6 +202,7 @@ func (hc *HealthCheck) check() {
+ 			}
+ 		}
+ 		_ = b.Wait()
++		hc.lastCheck.Store(time.Now())
+ 		log.Debugln("Finish A Health Checking {%s}", id)
+ 		return struct{}{}, nil
+ 	})
+diff --git a/adapter/provider/healthcheck_powersave_test.go b/adapter/provider/healthcheck_powersave_test.go
+new file mode 100644
+index 00000000..7dfc47a2
+--- /dev/null
++++ b/adapter/provider/healthcheck_powersave_test.go
+@@ -0,0 +1,126 @@
++package provider
++
++import (
++	"context"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/common/singledo"
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/powersave"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// countingProxy answers URLTest and counts the calls; nothing else of
++// C.Proxy is used by a health check.
++type countingProxy struct {
++	C.Proxy
++	tests atomic.Int32
++}
++
++func (p *countingProxy) Name() string { return "counting" }
++
++func (p *countingProxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (uint16, error) {
++	p.tests.Add(1)
++	return 1, nil
++}
++
++func (p *countingProxy) AliveForTestUrl(url string) bool { return true }
++
++func (p *countingProxy) LastDelayForTestUrl(url string) uint16 { return 1 }
++
++func eventually(t *testing.T, what string, ok func() bool) {
++	t.Helper()
++	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
++		if time.Now().After(deadline) {
++			t.Fatal(what)
++		}
++	}
++}
++
++func TestHealthCheckFollowsPowerSave(t *testing.T) {
++	defer powersave.Set(powersave.Active)
++
++	proxy := &countingProxy{}
++	hc := NewHealthCheck([]C.Proxy{proxy}, "http://example.invalid", 1000, 1, false, nil)
++	hc.interval = 50 * time.Millisecond           // shorter than the option's seconds allow
++	hc.singleDo = singledo.NewSingle[struct{}](0) // no result kept between checks
++	go hc.process()
++	defer hc.close()
++
++	eventually(t, "active: checks run at the interval", func() bool { return proxy.tests.Load() >= 3 })
++
++	quiet := func(mode powersave.Mode) {
++		t.Helper()
++		powersave.Set(mode)
++		time.Sleep(100 * time.Millisecond) // a check already under way finishes
++		before := proxy.tests.Load()
++		time.Sleep(300 * time.Millisecond)
++		if n := proxy.tests.Load() - before; n != 0 {
++			t.Fatalf("%s, last check just now: %d checks, want none", mode, n)
++		}
++	}
++	quiet(powersave.Background)
++	quiet(powersave.Idle)
++
++	// A check asked for (a failed dial, the user) runs in any mode.
++	before := proxy.tests.Load()
++	hc.check()
++	if n := proxy.tests.Load() - before; n != 1 {
++		t.Fatalf("idle: a requested check ran %d times, want 1", n)
++	}
++
++	before = proxy.tests.Load()
++	powersave.Set(powersave.Active)
++	eventually(t, "back in use: checks resume", func() bool { return proxy.tests.Load() > before })
++}
++
++// Back in use, an overdue check runs at once, not at the next tick; one that
++// is not overdue does not.
++func TestHealthCheckCatchesUpOnce(t *testing.T) {
++	defer powersave.Set(powersave.Active)
++
++	proxy := &countingProxy{}
++	hc := NewHealthCheck([]C.Proxy{proxy}, "http://example.invalid", 1000, 1, false, nil)
++	hc.interval = 400 * time.Millisecond
++	hc.singleDo = singledo.NewSingle[struct{}](0)
++	powersave.Set(powersave.Idle)
++	go hc.process()
++	defer hc.close()
++
++	eventually(t, "the check at start runs in any mode", func() bool { return proxy.tests.Load() == 1 })
++	time.Sleep(900 * time.Millisecond) // two ticks held back, next one 300 ms away
++	if n := proxy.tests.Load(); n != 1 {
++		t.Fatalf("idle: %d checks, want the first one only", n)
++	}
++	start := time.Now()
++	powersave.Set(powersave.Active)
++	eventually(t, "the overdue check runs", func() bool { return proxy.tests.Load() == 2 })
++	if d := time.Since(start); d > 200*time.Millisecond {
++		t.Fatalf("the overdue check took %s, it waited for the tick", d)
++	}
++}
++
++func TestScheduledDue(t *testing.T) {
++	defer powersave.Set(powersave.Active)
++	hc := NewHealthCheck(nil, "http://example.invalid", 1000, 60, false, nil)
++	defer hc.close()
++
++	for _, tt := range []struct {
++		mode powersave.Mode
++		ago  time.Duration
++		want bool
++	}{
++		{powersave.Active, 0, true},
++		{powersave.Background, 10 * time.Minute, false},
++		{powersave.Background, backgroundInterval, true},
++		{powersave.Idle, 24 * time.Hour, false},
++	} {
++		hc.lastCheck.Store(time.Now().Add(-tt.ago))
++		powersave.Set(tt.mode)
++		if got := hc.scheduledDue(); got != tt.want {
++			t.Errorf("%s, last check %s ago: due %v, want %v", tt.mode, tt.ago, got, tt.want)
++		}
++	}
++}
+diff --git a/component/powersave/powersave.go b/component/powersave/powersave.go
+new file mode 100644
+index 00000000..5c10048a
+--- /dev/null
++++ b/component/powersave/powersave.go
+@@ -0,0 +1,99 @@
++// Package powersave tells the core's periodic work what the device is doing,
++// so that it does less when nobody is looking: a health check wakes the radio
++// on its own, which on a phone costs more than the check itself.
++//
++// The host sets the mode (the Android service from screen and doze
++// broadcasts); a host that never does stays Active and nothing changes. The
++// mode never touches traffic: connections, their keep-alives and the checks
++// made after a failed dial are the same in every mode.
++//
++// Ported from legiz-ru/Prizrak-Core component/powersave (GPL-3.0, 70d9da33).
++package powersave
++
++import (
++	"context"
++	"sync"
++	"sync/atomic"
++
++	"github.com/metacubex/mihomo/log"
++)
++
++type Mode int32
++
++const (
++	// Active: someone uses the device. Everything runs as configured.
++	Active Mode = iota
++	// Background: the screen is off. Periodic work slows down.
++	Background
++	// Idle: the device is idle (Android doze). Periodic work waits.
++	Idle
++)
++
++func (m Mode) String() string {
++	switch m {
++	case Active:
++		return "active"
++	case Background:
++		return "background"
++	case Idle:
++		return "idle"
++	default:
++		return "unknown"
++	}
++}
++
++var (
++	mode    atomic.Int32
++	mu      sync.Mutex
++	changed = make(chan struct{})
++)
++
++// Set switches the mode; readers waiting on Changed wake up. An unknown mode
++// is Active, the one that holds nothing back.
++func Set(m Mode) {
++	if m < Active || m > Idle {
++		m = Active
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++
++	if Mode(mode.Swap(int32(m))) == m {
++		return
++	}
++
++	close(changed)
++	changed = make(chan struct{})
++
++	log.Infoln("[PowerSave] %s", m)
++}
++
++// Current is the mode now.
++func Current() Mode {
++	return Mode(mode.Load())
++}
++
++// Changed is closed on the next change of mode: take it before reading
++// Current, then wait on it.
++func Changed() <-chan struct{} {
++	mu.Lock()
++	defer mu.Unlock()
++
++	return changed
++}
++
++// WaitWhile blocks as long as held says so of the current mode, or until ctx
++// is done, whose error it returns.
++func WaitWhile(ctx context.Context, held func(Mode) bool) error {
++	for {
++		ch := Changed()
++		if !held(Current()) {
++			return ctx.Err()
++		}
++		select {
++		case <-ch:
++		case <-ctx.Done():
++			return ctx.Err()
++		}
++	}
++}
+diff --git a/component/powersave/powersave_test.go b/component/powersave/powersave_test.go
+new file mode 100644
+index 00000000..8d7e759b
+--- /dev/null
++++ b/component/powersave/powersave_test.go
+@@ -0,0 +1,88 @@
++package powersave
++
++import (
++	"context"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestChanged(t *testing.T) {
++	defer Set(Active)
++
++	ch := Changed()
++	Set(Active)
++	select {
++	case <-ch:
++		t.Fatal("the same mode again is no change")
++	default:
++	}
++
++	Set(Idle)
++	select {
++	case <-ch:
++	default:
++		t.Fatal("a new mode closes the channel")
++	}
++	if Current() != Idle {
++		t.Fatal("Current follows Set")
++	}
++
++	Set(Mode(7))
++	if Current() != Active {
++		t.Fatal("an unknown mode holds nothing back")
++	}
++}
++
++func TestWaitWhile(t *testing.T) {
++	defer Set(Active)
++	idle := func(m Mode) bool { return m == Idle }
++
++	if err := WaitWhile(context.Background(), idle); err != nil {
++		t.Fatal("not held:", err)
++	}
++
++	Set(Idle)
++	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
++	defer cancel()
++	if err := WaitWhile(ctx, idle); err == nil {
++		t.Fatal("held until the context ends")
++	}
++
++	done := make(chan error, 1)
++	go func() { done <- WaitWhile(context.Background(), idle) }()
++	Set(Background)
++	select {
++	case err := <-done:
++		if err != nil {
++			t.Fatal(err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("leaving the held mode releases the wait")
++	}
++}
++
++// For -race: modes set and read from many goroutines, no waiter left behind.
++func TestConcurrentSet(t *testing.T) {
++	defer Set(Active)
++	var setters, waiters sync.WaitGroup
++	for i := 0; i < 8; i++ {
++		setters.Add(1)
++		go func(i int) {
++			defer setters.Done()
++			for j := 0; j < 200; j++ {
++				Set(Mode((i + j) % 3))
++			}
++		}(i)
++		waiters.Add(1)
++		go func() {
++			defer waiters.Done()
++			for j := 0; j < 50; j++ {
++				_ = WaitWhile(context.Background(), func(m Mode) bool { return m == Idle })
++			}
++		}()
++	}
++	setters.Wait()
++	Set(Active)
++	waiters.Wait()
++}
+diff --git a/component/resource/fetcher.go b/component/resource/fetcher.go
+index 464af2e7..8257f1cb 100644
+--- a/component/resource/fetcher.go
++++ b/component/resource/fetcher.go
+@@ -9,6 +9,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/powersave"
+ 	"github.com/metacubex/mihomo/component/slowdown"
+ 	P "github.com/metacubex/mihomo/constant/provider"
+ 	"github.com/metacubex/mihomo/log"
+@@ -195,6 +196,11 @@ func (f *Fetcher[V]) pullLoop(forceUpdate bool) {
+ 	for {
+ 		select {
+ 		case <-timer.C:
++			// A doze is no time to download: the update waits for the first
++			// maintenance window or for the device to be used again.
++			if powersave.WaitWhile(f.ctx, func(m powersave.Mode) bool { return m == powersave.Idle }) != nil {
++				return
++			}
+ 			f.updateWithLog()
+ 			interval := f.interval
+ 			if attempt := f.backoff.Attempt(); attempt > 0 { // f.Update() was failed, decrease the interval from backoff to achieve fast retry
+diff --git a/tunnel/statistic/manager.go b/tunnel/statistic/manager.go
+index c69746db..20959677 100644
+--- a/tunnel/statistic/manager.go
++++ b/tunnel/statistic/manager.go
+@@ -1,12 +1,14 @@
+ package statistic
+ 
+ import (
++	"context"
+ 	"os"
+ 	"time"
+ 
+ 	"github.com/metacubex/mihomo/common/atomic"
+ 	"github.com/metacubex/mihomo/common/xsync"
+ 	"github.com/metacubex/mihomo/component/memory"
++	"github.com/metacubex/mihomo/component/powersave"
+ )
+ 
+ var DefaultManager *Manager
+@@ -116,8 +118,22 @@ func (m *Manager) handle() {
+ 	ticker := time.NewTicker(time.Second)
+ 
+ 	for range ticker.C {
+-		m.uploadBlip.Store(m.uploadTemp.Swap(0))
+-		m.downloadBlip.Store(m.downloadTemp.Swap(0))
++		up, down := m.uploadTemp.Swap(0), m.downloadTemp.Swap(0)
++		m.uploadBlip.Store(up)
++		m.downloadBlip.Store(down)
++
++		// Not in use (component/powersave) and the speed down to zero: the
++		// once-a-second tick would only wake the process to say so again. It
++		// waits for active use with the speeds at zero, then starts afresh:
++		// the bytes counted meanwhile are not this second's. Totals keep
++		// counting.
++		if up == 0 && down == 0 && powersave.Current() != powersave.Active {
++			ticker.Stop()
++			_ = powersave.WaitWhile(context.Background(), func(mode powersave.Mode) bool { return mode != powersave.Active })
++			m.uploadTemp.Store(0)
++			m.downloadTemp.Store(0)
++			ticker.Reset(time.Second)
++		}
+ 	}
+ }
+ 
