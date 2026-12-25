@@ -1251,6 +1251,28 @@ Origin: own code. Tests: `component/updater`, `component/geodata`, `cfa/native/g
 
 Origin: the health check is getmikan/Citrus#253 (Nemu-x). Tests: `adapter`, `cfa/native/desync`.
 
+### 0068 Desync: connect again when the fake reached the server
+
+The connections that find out that the decoy arrived are lost, so the first ones to a close server failed. The
+outbound now opens one more, with a new socket to the same address, and sends the ClientHello again. It does so
+once, and only for `ErrFakeReachedServer`: not after a timeout, a reset, a TLS error or a full queue, and not when
+the application has read anything. Data that follows the hello, such as TLS early data, is sent once.
+
+Measured with a test build of Citrus with this change on a Moto razr 40 over Wi-Fi, eight connections at a time to
+servers the decoy reaches: 41 of 48 with `fake`, against 12 of 48 with v0.3.0. Without desync it was 45 of 48, the
+rest being TCP timeouts of that network.
+
+**Known limit, [Nemu-x/desync#27](https://github.com/Nemu-x/desync/issues/27).** With a single `fake` and a round
+trip of about 20 to 28 ms, up to 1.6 % of the connections that start before the network is remembered are not
+recognized (none at 10 and 60 ms; Linux namespaces, not a real network). The write succeeds, the TLS handshake then
+fails, and the connection is not repeated, since nothing proves why. Later ones work. The likely cause is a delayed
+acknowledgement that meets the kernel's retransmission; it is not proven. `split` with `fake` had no such failure in
+2,700; after `disorder` the arrival sometimes cannot be proven either; Windows detects nothing. The fix belongs into
+the library and is planned for 0.3.2, so `fake.hold` and the timeouts keep their defaults here.
+
+Origin: getmikan/Citrus#252 (Nemu-x), with this core's dial options and loop detection. Tests: `adapter/outbound`,
+those with a real decoy on Linux only.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

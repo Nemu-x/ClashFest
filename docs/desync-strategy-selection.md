@@ -2,7 +2,7 @@
 
 How the core decides which strategy a desync route uses. Code: `core/src/main/golang/native/desync`
 (`selector.go`, `probe.go`, `video.go`, `remember.go`), core patch 0064. For the outbound itself see
-`docs/core-patches.md`, 0015-0021, 0058 and 0067.
+`docs/core-patches.md`, 0015-0021, 0058, 0067 and 0068. A `fake` to a close server has a known limit, described there.
 
 ## What was wrong
 
