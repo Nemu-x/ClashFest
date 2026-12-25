@@ -1207,6 +1207,18 @@ applications (`Dials`). The select group reads and writes its choice atomically.
 Origin: own code. Used by `docs/desync-strategy-selection.md`. Tests: `hub/route`, `adapter/outbound`,
 `adapter/outboundgroup`. Delete with 0021.
 
+### 0065 REJECT answers UDP on the TUN
+
+A `REJECT` dropped UDP without a word, `reject-quic` of a desync proxy (0022) included. An app that tries
+QUIC first repeated its packets for four seconds and more on every new server before it used TCP. The TUN now
+answers with ICMP "port unreachable", at most 100 times a second. `REJECT-DROP` stays silent. The packet is
+written to the TUN device, so it works with every stack; Linux, Android and Windows only.
+
+Measured on a Moto razr 40 (Android 15, system stack): a refused socket gets its error after 1 ms, and the
+YouTube app sends one QUIC packet per server instead of five.
+
+Origin: own code. Tests: `listener/sing_tun`, `tunnel`. Delete if upstream answers rejected UDP.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

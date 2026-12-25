@@ -1,0 +1,409 @@
+ClashFest core patch 0065: REJECT answers UDP on the TUN.
+Own code.
+
+REJECT dropped UDP without a word, so an app that tries QUIC first repeated
+its packets for four seconds and more, per server, before it took TCP. The TUN
+now answers "port unreachable", at most 100 times a second. REJECT-DROP stays
+silent. Linux, Android and Windows.
+
+diff --git a/adapter/outbound/reject.go b/adapter/outbound/reject.go
+index 79dd0586..fc6af2a0 100644
+--- a/adapter/outbound/reject.go
++++ b/adapter/outbound/reject.go
+@@ -34,7 +34,7 @@ func (r *Reject) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
+ 	if err := r.ResolveUDP(ctx, metadata); err != nil {
+ 		return nil, err
+ 	}
+-	return NewPacketConn(&nopPacketConn{}, r), nil
++	return NewPacketConn(&nopPacketConn{refused: r.tp == C.Reject}, r), nil
+ }
+ 
+ func (r *Reject) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
+@@ -116,7 +116,12 @@ func (rw nopConn) SetWriteDeadline(time.Time) error     { return nil }
+ 
+ var udpAddrIPv4Unspecified = &net.UDPAddr{IP: net.IPv4zero, Port: 0}
+ 
+-type nopPacketConn struct{}
++type nopPacketConn struct {
++	refused bool // by REJECT, not REJECT-DROP
++}
++
++// Refused implements C.RefusedPacketConn
++func (npc nopPacketConn) Refused() bool { return npc.refused }
+ 
+ func (npc nopPacketConn) WriteTo(b []byte, addr net.Addr) (n int, err error) {
+ 	return len(b), nil
+diff --git a/constant/adapters.go b/constant/adapters.go
+index 3e0eba28..82dba65a 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -289,6 +289,19 @@ type UDPPacketInAddr interface {
+ 	InAddr() net.Addr
+ }
+ 
++// UDPPacketRejecter is a UDPPacket whose sender can be told that a REJECT rule
++// refused it. Reject may be called after Drop.
++// ClashFest core patch 0065.
++type UDPPacketRejecter interface {
++	Reject()
++}
++
++// RefusedPacketConn is what a REJECT returns for UDP. Refused is false for a
++// REJECT-DROP, which stays silent. ClashFest core patch 0065.
++type RefusedPacketConn interface {
++	Refused() bool
++}
++
+ // PacketAdapter is a UDP Packet adapter for socks/redir/tun
+ type PacketAdapter interface {
+ 	UDPPacket
+@@ -314,6 +327,13 @@ func (s *packetAdapter) Key() string {
+ 	return s.key
+ }
+ 
++// Reject implements UDPPacketRejecter
++func (s *packetAdapter) Reject() {
++	if r, ok := s.UDPPacket.(UDPPacketRejecter); ok {
++		r.Reject()
++	}
++}
++
+ func NewPacketAdapter(packet UDPPacket, metadata *Metadata) PacketAdapter {
+ 	return &packetAdapter{
+ 		packet,
+diff --git a/listener/sing/sing.go b/listener/sing/sing.go
+index 7bb74173..624a0c4b 100644
+--- a/listener/sing/sing.go
++++ b/listener/sing/sing.go
+@@ -38,6 +38,10 @@ type ListenerConfig struct {
+ 	Additions  []inbound.Addition
+ 	UDPTimeout time.Duration
+ 	MuxOption  MuxOption
++
++	// RejectUDP tells source that destination refuses its packets; may be nil.
++	// ClashFest core patch 0065.
++	RejectUDP func(source, destination netip.AddrPort)
+ }
+ 
+ type MuxOption struct {
+@@ -232,6 +236,9 @@ func (h *ListenerHandler) NewPacket(ctx context.Context, key netip.AddrPort, buf
+ }
+ 
+ func (h *ListenerHandler) handlePacket(ctx context.Context, cPacket *packet, source M.Socksaddr, destination M.Socksaddr) {
++	if h.RejectUDP != nil && source.IsIP() && destination.IsIP() {
++		cPacket.reject = func() { h.RejectUDP(source.AddrPort(), destination.AddrPort()) }
++	}
+ 	cMetadata := &C.Metadata{
+ 		NetWork: C.UDP,
+ 		Type:    h.Type,
+@@ -273,6 +280,14 @@ type packet struct {
+ 	rAddr  net.Addr
+ 	lAddr  net.Addr
+ 	buff   *buf.Buffer
++	reject func()
++}
++
++// Reject implements C.UDPPacketRejecter
++func (c *packet) Reject() {
++	if c.reject != nil {
++		c.reject()
++	}
+ }
+ 
+ func (c *packet) Data() []byte {
+diff --git a/listener/sing_tun/reject_udp.go b/listener/sing_tun/reject_udp.go
+new file mode 100644
+index 00000000..008b020a
+--- /dev/null
++++ b/listener/sing_tun/reject_udp.go
+@@ -0,0 +1,119 @@
++package sing_tun
++
++import (
++	"encoding/binary"
++	"net/netip"
++	"runtime"
++	"sync"
++	"time"
++
++	tun "github.com/metacubex/sing-tun"
++)
++
++// ClashFest core patch 0065: a UDP packet a REJECT rule refuses is answered
++// with "port unreachable", as a host without a listener answers. An app that
++// tries QUIC first then turns to TCP at once instead of after its timeouts.
++
++// maxUDPRejects is the most answers a second; an app that answers each error
++// with a new packet must not spin.
++const maxUDPRejects = 100
++
++// newUDPRejecter returns nil where a packet to the device is not plain IP.
++func newUDPRejecter(device tun.Tun) func(source, destination netip.AddrPort) {
++	headroom := 0
++	switch runtime.GOOS {
++	case "linux", "android":
++		if linuxTUN, ok := device.(tun.LinuxTUN); ok {
++			headroom = linuxTUN.FrontHeadroom()
++		}
++	case "windows":
++	default:
++		return nil
++	}
++	var (
++		mu     sync.Mutex
++		second int64
++		count  int
++	)
++	return func(source, destination netip.AddrPort) {
++		now := time.Now().Unix()
++		mu.Lock()
++		if now != second {
++			second, count = now, 0
++		}
++		count++
++		over := count > maxUDPRejects
++		mu.Unlock()
++		if over {
++			return
++		}
++		if p := portUnreachable(source, destination, headroom); p != nil {
++			_, _ = device.Write(p)
++		}
++	}
++}
++
++// portUnreachable is the ICMP error of destination for a UDP packet source sent
++// to it, after headroom empty bytes. It quotes a header made from the
++// addresses: that is what the kernel finds the socket by.
++func portUnreachable(source, destination netip.AddrPort, headroom int) []byte {
++	src, dst := source.Addr().Unmap(), destination.Addr().Unmap()
++	if src.BitLen() != dst.BitLen() || !src.IsValid() {
++		return nil
++	}
++	const udpLen, icmpLen = 8, 8
++	ipLen := 20
++	if src.Is6() {
++		ipLen = 40
++	}
++	b := make([]byte, headroom+ipLen+icmpLen+ipLen+udpLen)
++	p := b[headroom:]
++	icmp := p[ipLen:]
++	quoted := icmp[icmpLen:]
++	udp := quoted[ipLen:]
++	binary.BigEndian.PutUint16(udp[0:], source.Port())
++	binary.BigEndian.PutUint16(udp[2:], destination.Port())
++	binary.BigEndian.PutUint16(udp[4:], udpLen)
++
++	if src.Is4() {
++		ipv4Header(quoted, 17, udpLen, src, dst)
++		ipv4Header(p, 1, len(icmp), dst, src)
++		icmp[0], icmp[1] = 3, 3
++		binary.BigEndian.PutUint16(icmp[2:], checksum(0, icmp))
++		return b
++	}
++	ipv6Header(quoted, 17, udpLen, src, dst)
++	ipv6Header(p, 58, len(icmp), dst, src)
++	icmp[0], icmp[1] = 1, 4
++	// the pseudo header: both addresses, the length and the protocol
++	binary.BigEndian.PutUint16(icmp[2:], checksum(uint32(len(icmp))+58, p[8:]))
++	return b
++}
++
++func ipv4Header(p []byte, protocol byte, payload int, src, dst netip.Addr) {
++	p[0] = 0x45
++	binary.BigEndian.PutUint16(p[2:], uint16(20+payload))
++	p[8], p[9] = 64, protocol
++	copy(p[12:16], src.AsSlice())
++	copy(p[16:20], dst.AsSlice())
++	binary.BigEndian.PutUint16(p[10:], checksum(0, p[:20]))
++}
++
++func ipv6Header(p []byte, protocol byte, payload int, src, dst netip.Addr) {
++	p[0] = 0x60
++	binary.BigEndian.PutUint16(p[4:], uint16(payload))
++	p[6], p[7] = protocol, 64
++	copy(p[8:24], src.AsSlice())
++	copy(p[24:40], dst.AsSlice())
++}
++
++// checksum is the internet checksum of b, whose length is even.
++func checksum(sum uint32, b []byte) uint16 {
++	for i := 0; i+1 < len(b); i += 2 {
++		sum += uint32(b[i])<<8 | uint32(b[i+1])
++	}
++	for sum > 0xffff {
++		sum = sum>>16 + sum&0xffff
++	}
++	return ^uint16(sum)
++}
+diff --git a/listener/sing_tun/reject_udp_test.go b/listener/sing_tun/reject_udp_test.go
+new file mode 100644
+index 00000000..cac18f1a
+--- /dev/null
++++ b/listener/sing_tun/reject_udp_test.go
+@@ -0,0 +1,64 @@
++package sing_tun
++
++import (
++	"net/netip"
++	"testing"
++
++	tun "github.com/metacubex/sing-tun"
++	"github.com/stretchr/testify/require"
++	"golang.org/x/net/icmp"
++	"golang.org/x/net/ipv4"
++	"golang.org/x/net/ipv6"
++)
++
++type recordingTun struct {
++	tun.Tun
++	packets [][]byte
++}
++
++func (t *recordingTun) Write(p []byte) (int, error) {
++	t.packets = append(t.packets, append([]byte(nil), p...))
++	return len(p), nil
++}
++
++func TestPortUnreachable(t *testing.T) {
++	src, dst := netip.MustParseAddrPort("172.19.0.1:40000"), netip.MustParseAddrPort("198.18.0.9:443")
++	p := portUnreachable(src, dst, 10)[10:]
++	h, err := ipv4.ParseHeader(p)
++	require.NoError(t, err)
++	require.Equal(t, "198.18.0.9 172.19.0.1", h.Src.String()+" "+h.Dst.String())
++	require.Zero(t, checksum(0, p[:20]))
++	require.Zero(t, checksum(0, p[20:]))
++	m, err := icmp.ParseMessage(1, p[20:])
++	require.NoError(t, err)
++	require.Equal(t, ipv4.ICMPTypeDestinationUnreachable, m.Type)
++	require.Equal(t, 3, m.Code)
++	quoted := m.Body.(*icmp.DstUnreach).Data
++	h, err = ipv4.ParseHeader(quoted)
++	require.NoError(t, err)
++	require.Equal(t, "172.19.0.1 198.18.0.9 17", h.Src.String()+" "+h.Dst.String()+" 17")
++	require.Equal(t, []byte{0x9c, 0x40, 0x01, 0xbb}, quoted[20:24])
++
++	src, dst = netip.MustParseAddrPort("[fdfe::1]:40000"), netip.MustParseAddrPort("[2001:db8::9]:443")
++	p = portUnreachable(src, dst, 0)
++	require.Zero(t, checksum(uint32(len(p)-40)+58, p[8:]))
++	m, err = icmp.ParseMessage(58, p[40:])
++	require.NoError(t, err)
++	require.Equal(t, ipv6.ICMPTypeDestinationUnreachable, m.Type)
++	require.Equal(t, 4, m.Code)
++
++	require.Nil(t, portUnreachable(src, netip.MustParseAddrPort("1.1.1.1:443"), 0))
++}
++
++func TestUDPRejecterIsBounded(t *testing.T) {
++	device := &recordingTun{}
++	reject := newUDPRejecter(device)
++	if reject == nil {
++		t.Skip("not on this system")
++	}
++	for i := 0; i < 5*maxUDPRejects; i++ {
++		reject(netip.MustParseAddrPort("172.19.0.1:40000"), netip.MustParseAddrPort("198.18.0.9:443"))
++	}
++	require.NotEmpty(t, device.packets)
++	require.LessOrEqual(t, len(device.packets), 2*maxUDPRejects) // two when a second ends in between
++}
+diff --git a/listener/sing_tun/server.go b/listener/sing_tun/server.go
+index db36b7f7..4b72b437 100644
+--- a/listener/sing_tun/server.go
++++ b/listener/sing_tun/server.go
+@@ -509,6 +509,7 @@ func New(options LC.Tun, tunnel C.Tunnel, additions ...inbound.Addition) (l *Lis
+ 		EnforceBindInterface:   EnforceBindInterface,
+ 	}
+ 	l.tunIf = tunIf
++	handler.RejectUDP = newUDPRejecter(tunIf)
+ 
+ 	tunStack, err := tun.NewStack(strings.ToLower(options.Stack.String()), stackOptions)
+ 	if err != nil {
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 98ff2c86..291622fc 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -501,6 +501,11 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 				return nil, nil, err
+ 			}
+ 			logMetadata(metadata, rule, rawPc)
++			if _, refused := N.FindUpstream(rawPc, C.RefusedPacketConn.Refused); refused {
++				if r, ok := packet.(C.UDPPacketRejecter); ok {
++					r.Reject()
++				}
++			}
+ 
+ 			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true)
+ 			if !session.attach(pc, metadata) {
+diff --git a/tunnel/udp_reject_test.go b/tunnel/udp_reject_test.go
+new file mode 100644
+index 00000000..4a36f1f4
+--- /dev/null
++++ b/tunnel/udp_reject_test.go
+@@ -0,0 +1,67 @@
++//go:build go1.22
++
++package tunnel_test
++
++import (
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	C "github.com/metacubex/mihomo/constant"
++	RC "github.com/metacubex/mihomo/rules/common"
++	"github.com/metacubex/mihomo/tunnel"
++)
++
++type refusablePacket struct {
++	e2ePacket
++	rejected chan struct{}
++}
++
++func (p *refusablePacket) Reject() { p.rejected <- struct{}{} }
++
++// ClashFest core patch 0065: REJECT answers a UDP packet, REJECT-DROP and a
++// working proxy do not.
++func TestRejectAnswersUDP(t *testing.T) {
++	for name, c := range map[string]struct {
++		proxy C.ProxyAdapter
++		want  bool
++	}{
++		"REJECT":      {outbound.NewReject(), true},
++		"REJECT-DROP": {outbound.NewRejectDrop(), false},
++		"DIRECT":      {outbound.NewDirect(), false},
++	} {
++		t.Run(name, func(t *testing.T) {
++			oldProxies, oldRules, oldStatus := tunnel.Proxies(), tunnel.Rules(), tunnel.Status()
++			t.Cleanup(func() {
++				tunnel.UpdateProxies(oldProxies, tunnel.Providers())
++				tunnel.UpdateRules(oldRules, nil, tunnel.RuleProviders())
++				if oldStatus != tunnel.Running {
++					tunnel.OnSuspend()
++				}
++			})
++			tunnel.UpdateProxies(map[string]C.Proxy{name: adapter.NewProxy(c.proxy)}, nil)
++			tunnel.UpdateRules([]C.Rule{RC.NewMatch(name)}, nil, nil)
++			tunnel.OnRunning()
++
++			dst := newE2ENode(t).addr
++			src := netip.MustParseAddrPort("172.19.0.1:40000")
++			p := &refusablePacket{e2ePacket{[]byte("x"), net.UDPAddrFromAddrPort(src)}, make(chan struct{}, 1)}
++			tunnel.Tunnel.HandleUDPPacket(p, &C.Metadata{
++				NetWork: C.UDP, Type: C.TUN, SrcIP: src.Addr(), SrcPort: src.Port(), DstIP: dst.Addr(), DstPort: dst.Port(),
++			})
++			answered := false
++			select {
++			case <-p.rejected:
++				answered = true
++			case <-time.After(500 * time.Millisecond):
++			}
++			if answered != c.want {
++				t.Fatalf("answered = %v, want %v", answered, c.want)
++			}
++			closeUDPSessions()
++		})
++	}
++}
