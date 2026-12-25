@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -572,9 +573,56 @@ func TestTheMemoryFollowsTheProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	first := a.candidates[0]
+	m := memory{candidate: first.name, strategy: first.strategy()}
+	if b.remembered(m) != b.candidates[0] {
+		t.Fatal("the same strategy was not recognized")
+	}
 	b.candidates[0].out = other
-	if a.key("n") == b.key("n") {
-		t.Fatal("other strategy options, same key")
+	if a.key("n") != b.key("n") || b.remembered(m) != nil {
+		t.Fatal("a choice was taken for a strategy with other options")
+	}
+	b.candidates = b.candidates[1:]
+	if b.remembered(m) != nil {
+		t.Fatal("a strategy that is gone was chosen")
+	}
+}
+
+// An update of the library that adds strategies: the choices made before it
+// are applied at once, without a search.
+func TestTheChoiceSurvivesANewCatalog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "selection.json")
+	routes := func(r *rig, without ...string) []*route {
+		found := findRoutes(r.proxies, r.rules)
+		for _, rt := range found {
+			var kept []*candidate
+			for _, c := range rt.candidates {
+				if !slices.Contains(without, strings.TrimPrefix(c.name, rt.name+"~")) {
+					kept = append(kept, c)
+				}
+			}
+			if len(kept) != len(rt.candidates)-len(without) {
+				t.Fatalf("%v are not in the catalog", without)
+			}
+			rt.candidates = kept
+		}
+		return found
+	}
+	before := newRig(t, desyncOnly(t, "youtube"), only("tlsrec-3s"))
+	before.sel.load(path)
+	before.sel.networkChanged("home")
+	before.sel.start(routes(before, "tlsrec-dense", "oob-1"))
+	before.checked(dy)
+	before.sel.stop()
+	before.sel.running.Wait()
+
+	after := newRig(t, desyncOnly(t, "youtube"), always(passed))
+	after.net.gate = make(chan struct{})
+	after.sel.load(path)
+	after.sel.networkChanged("home")
+	after.start()
+	if s := after.route(dy); !s.Working || s.Now != candidateName(dy, "tlsrec-3s") {
+		t.Fatalf("%+v", s)
 	}
 }
 

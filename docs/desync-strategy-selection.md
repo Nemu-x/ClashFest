@@ -2,7 +2,7 @@
 
 How the core decides which strategy a desync route uses. Code: `core/src/main/golang/native/desync`
 (`selector.go`, `probe.go`, `video.go`, `remember.go`), core patch 0064. For the outbound itself see
-`docs/core-patches.md`, 0015-0021 and 0058.
+`docs/core-patches.md`, 0015-0021, 0058 and 0067.
 
 ## What was wrong
 
@@ -88,8 +88,9 @@ can be downloaded without a signed URL.
 
 - Candidates: `AutoCandidates`, then the rest of the catalog the device supports. 30 s at a stretch, then a
   pause of 10 s, continuing where it stopped. A new choice has to pass a second round.
-- The choice is kept per network, strategy options and probe list in `desync-selection.json` (hashed keys, a
-  time per entry). On return to a network or after a restart it applies at once and is then verified; after 24 h
+- The choice is kept per network and probe list in `desync-selection.json` (hashed keys, a time per entry),
+  with the options of its strategy. It ends when those change or the strategy is gone, not when a new version of
+  the library adds others; new ones are tried last. On return to a network or after a restart it applies at once and is then verified; after 24 h
   it is only the first to be tried. Android names the network with `NetworkKey`.
 - A route in use is checked every 10 minutes with the screen on, unused ones are not. A failed choice is
   tried again before anything changes. `ErrFakeBusy` says nothing about a strategy and never counts as a failure.

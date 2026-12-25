@@ -116,17 +116,12 @@ type route struct {
 	shared bool
 }
 
-// key changes with everything a remembered choice depends on.
+// key names what was checked and where. The strategies are not part of it: one
+// the library adds must not end the choices already made. That the chosen one
+// is still the same is up to remembered.
 func (r *route) key(network string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n%s\n", network, r.name)
-	for _, c := range r.candidates {
-		b.WriteString(c.name)
-		if c.out != nil {
-			b.WriteString("=" + c.out.StrategyKey())
-		}
-		b.WriteByte('\n')
-	}
 	for _, p := range r.probes {
 		fmt.Fprintf(&b, "%+v\n", p)
 	}
@@ -141,8 +136,25 @@ type decision struct {
 	candidate string
 }
 
+func (c *candidate) strategy() string {
+	if c.out == nil {
+		return ""
+	}
+	return c.out.StrategyKey()
+}
+
+// remembered is the candidate m names, nil when it is gone or does something
+// else now.
+func (r *route) remembered(m memory) *candidate {
+	if c := r.candidate(m.candidate); c != nil && c.strategy() == m.strategy {
+		return c
+	}
+	return nil
+}
+
 type memory struct {
 	candidate string
+	strategy  string
 	facts     *facts
 	at        time.Time
 }
@@ -269,7 +281,7 @@ func (s *selection) restart() {
 	for _, r := range s.routes {
 		l := &loop{selection: s, route: r, generation: s.generation, slots: slots, facts: newFacts(time.Now())}
 		m, ok := s.known[r.key(s.network)]
-		c := r.candidate(m.candidate)
+		c := r.remembered(m)
 		if ok && c != nil && time.Since(m.at) > freshFor {
 			l.next, c = r.index(c), nil
 		}
@@ -342,7 +354,7 @@ func (s *selection) decide(l *loop, d decision, c *candidate) bool {
 	s.decisions[l.route.name] = d
 	key := l.route.key(s.network)
 	if d.working {
-		s.known[key] = memory{candidate: c.name, facts: l.facts, at: time.Now()}
+		s.known[key] = memory{candidate: c.name, strategy: c.strategy(), facts: l.facts, at: time.Now()}
 		s.forget()
 	} else {
 		delete(s.known, key)

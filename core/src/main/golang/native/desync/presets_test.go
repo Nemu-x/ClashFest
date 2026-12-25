@@ -210,3 +210,44 @@ func TestPresetsJSONShape(t *testing.T) {
 		t.Fatalf("options are not in the outbound's keys: %s", b)
 	}
 }
+
+// IDs are stored in profiles and overlays: one that changes or goes away
+// silently turns the user's strategy into automatic selection. The order gives
+// the variants their numbers in the picker. New presets are added to the lists,
+// at any place that keeps the order of the others.
+func TestCatalogKeepsItsIDs(t *testing.T) {
+	tcp := strings.Fields(`s1f9cd0520a s003d2d920f s30879a4293 s15f5cfcd23 s1855283037 sf0976f29b4 s554e5bf206
+		se00f908f95 saac5e9ce30 se37a819919 s5642b6c74f s09fcfddf9c s30e9c34c4a s49914f9987 s03a1c27bb3 s13ab09bb4d
+		scacee1fcd5 s4797c0aa21 s9e8b15049f s62607cf66f sbdf889895a s6aafd402a0 s6fae1e8a40 s63fc503aca
+		s9b0f45579d s6519de7964`)
+	udp := strings.Fields(`uebdba14699 u044556c7c3 u6ebe839e20 ud13ae97453 u8c9983f843 ud88b8db473 u9309af956b
+		u127438077f ufe49f977b8`)
+	c := catalogFor(allCaps())
+	for kind, list := range map[string]struct {
+		got  []Preset
+		want []string
+	}{"tcp": {c.TCP, tcp}, "udp": {c.UDP, udp}} {
+		var ids []string
+		names, options := map[string]string{}, map[string]string{}
+		for _, p := range list.got {
+			ids = append(ids, p.ID)
+			raw, err := json.Marshal(p.Options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other, ok := options[string(raw)]; ok {
+				t.Errorf("%s: %s does the same as %s", kind, p.Name, other)
+			}
+			if _, ok := names[p.Name]; ok {
+				t.Errorf("%s: two presets named %s", kind, p.Name)
+			}
+			options[string(raw)], names[p.Name] = p.Name, p.ID
+		}
+		if strings.Join(ids, " ") != strings.Join(list.want, " ") {
+			t.Errorf("%s:\n got %v\nwant %v", kind, ids, list.want)
+		}
+	}
+	if len(c.AutoTCP) != len(c.TCP) {
+		t.Errorf("automatic selection has %d of %d strategies", len(c.AutoTCP), len(c.TCP))
+	}
+}
