@@ -1,5 +1,7 @@
 package com.github.kr328.clash.service.util
 
+import com.github.kr328.clash.core.model.GroupIconLimits
+import com.github.kr328.clash.service.model.ProxyGroupPreviewRow
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -72,5 +74,15 @@ internal class PreviewOutputBudget {
         if (added > PreviewResourceLimits.MAX_OUTPUT_CHARS - chars) return false
         chars += added
         return true
+    }
+}
+
+/** Drops the icons that would make the preview too large for one binder transaction. */
+internal fun Map<String, ProxyGroupPreviewRow>.withBoundedIcons(): Map<String, ProxyGroupPreviewRow> {
+    var left = GroupIconLimits.MAX_TOTAL_CHARS
+    return mapValues { (_, row) ->
+        val icon = GroupIconLimits.clip(row.icon).takeIf { it.length <= left }.orEmpty()
+        left -= icon.length
+        if (icon == row.icon) row else row.copy(icon = icon)
     }
 }

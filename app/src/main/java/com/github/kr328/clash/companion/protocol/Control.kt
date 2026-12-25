@@ -200,9 +200,12 @@ data class ProxyGroup(
     val fixed: String,
     val selectable: Boolean,
     val nodes: List<ProxyNode>,
+    /** Optional on the wire: absent for a group without an icon and from older agents. */
+    val icon: String = "",
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("fixed", fixed)
+        if (icon.isNotEmpty()) put("icon", icon)
         put("name", name)
         put("nodes", objectArray(nodes.map { it.toJson() }))
         put("now", now)
@@ -219,6 +222,7 @@ data class ProxyGroup(
                 fixed = reqStr("fixed"),
                 selectable = reqBool("selectable"),
                 nodes = objects("nodes").map(ProxyNode::fromJson),
+                icon = str("icon").orEmpty(),
             )
         }
     }

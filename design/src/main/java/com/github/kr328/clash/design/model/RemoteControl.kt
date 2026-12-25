@@ -15,6 +15,7 @@ data class RemoteProxyGroup(
     val now: String,
     val selectable: Boolean,
     val nodes: List<RemoteProxyNode>,
+    val icon: String = "",
 )
 
 data class RemoteProxyNode(val name: String, val type: String, val delay: Int)

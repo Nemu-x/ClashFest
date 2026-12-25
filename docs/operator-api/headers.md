@@ -533,11 +533,55 @@ Panels can rely on these request headers (full detail in [supported-headers.md](
 | `x-ver-os` | Android release, e.g. `15` |
 | `x-device-model` | Manufacturer + model |
 | `x-app-version` | App version name |
-| `X-Client-Fingerprint-Policy` | `modern` when `client-fingerprint: chrome` / `firefox` mean the current browsers on this device (Chrome 155, Firefox 160 in versions after 1.5.1). Absent under the Compatibility setting, where they mean Chrome 133 and Firefox 148, and in older versions. Sent on the fetch of the subscription itself only: not to provider URLs, and not to another host the subscription redirects to |
+| `X-Client-Fingerprint-Policy` | `modern` when `client-fingerprint: chrome` / `firefox` mean the current browsers on this device (Chrome 155, Firefox 160 since 1.6.0). Absent under the Compatibility setting, where they mean Chrome 133 and Firefox 148, and in older versions. Sent on the fetch of the subscription itself only: not to provider URLs, and not to another host the subscription redirects to |
 
 `X-Client-Fingerprint-Policy` is information, not a negotiation. A panel may use it to leave generic names in the
 config instead of pinning a version. Nothing the server answers changes the setting, and a versioned fingerprint in
 the config (`chrome133`, `firefox160`, ...) is always sent as written.
+
+The user picks the policy in **Settings → Network → Browser fingerprints**; Modern is the default since 1.6.0. What
+the names in the config mean under each:
+
+| `client-fingerprint` | Modern | Compatibility |
+|---|---|---|
+| `chrome` | Chrome 155 | Chrome 133 |
+| `firefox` | Firefox 160 | Firefox 148 |
+| `auto` | Chrome 155 | Chrome 155 |
+| versioned names, `safari`, `ios`, `edge`, `random`, ... | as written | as written |
+
+- To always get the current Chrome, write `client-fingerprint: auto` (older app versions do not know the name) or
+  leave the generic `chrome`, which every version accepts.
+- To keep a node on one exact handshake, write the version: `chrome133`, `chrome155`, `firefox160`.
+- A proxy without `client-fingerprint` is not changed, except REALITY, which needs one and uses `chrome`.
+
+---
+
+## 8. Proxy group icons (config, not a header)
+
+Since 1.6.0 ClashFest shows mihomo's `icon` field of a proxy group next to the group's name, with the VPN on and off:
+
+```yaml
+proxy-groups:
+  - name: Proxy
+    type: select
+    icon: https://cdn.example.com/icons/proxy.png
+    proxies: [Auto, DIRECT]
+  - name: Auto
+    type: url-test
+    icon: "⚡"
+    include-all: true
+```
+
+| Value | Shown as |
+|---|---|
+| `https://…`, `http://…` | Image: PNG, JPEG, WebP, GIF (first frame) or SVG, up to 512 KB. Prefer HTTPS and a square image of 64–128 px |
+| `data:image/…` | The embedded image. Up to 32 K characters each and 96 K for all groups of a profile; larger ones are left out |
+| Emoji or a short text (up to 12 characters) | The text itself |
+
+- Icons are cached on the device for 7 days, so give a changed image a new URL.
+- The request for an icon carries no subscription data: no authorization, HWID, cookies, User-Agent of the app or
+  `user:password@` of the URL. Do not put icons behind a login.
+- Only public addresses are contacted. An image that cannot be loaded is left out; the group works as before.
 
 ---
 

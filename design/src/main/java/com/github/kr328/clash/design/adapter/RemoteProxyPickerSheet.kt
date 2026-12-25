@@ -20,6 +20,7 @@ import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.databinding.BottomSheetProxyGroupsBinding
 import com.github.kr328.clash.design.dialog.AppBottomSheetDialog
 import com.github.kr328.clash.design.dialog.SheetDragToDismiss
+import com.github.kr328.clash.design.icon.GroupIconView
 import com.github.kr328.clash.design.model.RemoteProxyGroup
 import com.github.kr328.clash.design.util.layoutInflater
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -45,6 +46,7 @@ internal class RemoteProxyPickerSheet(
     private sealed class Item {
         data class Header(
             val name: String,
+            val icon: String,
             val now: String,
             val count: Int,
             val expanded: Boolean,
@@ -184,7 +186,7 @@ internal class RemoteProxyPickerSheet(
                 }
                 if (q.isNotEmpty() && nodes.isEmpty()) continue
                 val open = q.isNotEmpty() || group.name in expanded
-                add(Item.Header(group.name, group.now, group.nodes.size, open, group.name in pingingGroups))
+                add(Item.Header(group.name, group.icon, group.now, group.nodes.size, open, group.name in pingingGroups))
                 if (!open) continue
                 nodes.forEach { n ->
                     add(
@@ -252,6 +254,7 @@ internal class RemoteProxyPickerSheet(
 
     private fun bindHeader(view: View, item: Item.Header, interactive: Boolean) {
         view.findViewById<TextView>(R.id.group_block_name).text = displayGroupName(item.name)
+        view.findViewById<GroupIconView>(R.id.group_block_icon).setIcon(item.icon)
         view.findViewById<TextView>(R.id.group_block_summary).apply {
             text = item.now
             visibility = if (item.now.isBlank()) View.GONE else View.VISIBLE
@@ -279,6 +282,7 @@ internal class RemoteProxyPickerSheet(
             subtitle = "",
             groupName = item.group,
             showGroupInSubtitle = false,
+            groupIcon = if (item.type.group) groups.firstOrNull { it.name == item.name }?.icon.orEmpty() else "",
         ) { null }
         val capsule = row.findViewById<View>(R.id.latency_capsule)
         val dot = row.findViewById<View>(R.id.latency_dot)

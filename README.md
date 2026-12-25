@@ -60,18 +60,20 @@ Dev builds from the `dev` branch: [dev-latest pre-release](https://github.com/Ne
 | **Home** | Active node card, compact subscription actions, circular tab swipe, import from URL / QR / clipboard |
 | **Widget** | Home-screen speed widget — live ↑/↓ rate, tap to connect/disconnect (responsive: 1 cell = on/off, wider = live speed) |
 | **Modes** | Rule / Global quick switch from Home |
-| **Profiles** | Dedicated Profiles tab manager with collapsible proxy groups + per-profile **read-only config viewer** (YAML highlighting, copy / share) |
+| **Profiles** | Dedicated Profiles tab manager with collapsible proxy groups (with the icons your config sets) + per-profile **read-only config viewer** (YAML highlighting, copy / share) |
 | **Proxy chain** | Chain two proxies per profile (first hop → exit) with explicit *save* vs *use-now* and optional YAML preview |
 | **Rules & routing** | Dedicated Routing hub, rule snippets, effective rules, app routing (per‑app VPN policy) |
 | **DNS & network** | Per-profile DNS / hosts editor, **Block IPv6 (AAAA)** toggle, VPN options, security-oriented toggles |
 | **Features** | Safe “every‑day” toggles (unified delay, geodata mode, TCP concurrent) + entry to **Geo Data Source** |
-| **Geo Data Source** | Presets for **geox-url** mirrors (same upstream data, different CDN paths), custom URLs, on-device geo DB import |
+| **Geo Data Source** | Presets for **geox-url** mirrors (same upstream data, different CDN paths), custom URLs, on-device geo DB import; databases are downloaded only when a profile uses them |
+| **Desync for services** | YouTube, Discord and others directly, with the strategy chosen by data that really arrived and remembered per network |
+| **Browser fingerprints** | Modern (Chrome 155 / Firefox 160) by default, Compatibility for older servers |
 | **Subscriptions** | HTTP(S) / `content:` profiles; **`mierus://`** shares parsed via the same pipeline as other URL imports |
 | **Updates** | In-app manual update check, merged **About & updates**, Home indicator when an update is available |
 | **Quick start** | Quick Settings tile flow with VPN permission handling and one-tap startup |
 | **Android TV** | D-pad-friendly layout with focus navigation and a leanback banner — the same app on the big screen |
 | **Companion / remote** | Pair a device over LAN via QR and drive ClashFest remotely — the external controller doubles as a **TV remote** |
-| **Connections** | Live connections view with resilient snapshot decoding and lower polling load |
+| **Connections** | Live connections view, a list of connections that could not be opened, resilient snapshot decoding and lower polling load |
 | **App** | Dark mode, pure-black (OLED), optional **UI language** (system / EN / RU / ZH), notification & recents options |
 | **Look** | **Lumen** design language — obsidian surfaces, single-accent glow, Manrope + Space Grotesk type; sleeping-sloth branding |
 

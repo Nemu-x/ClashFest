@@ -21,6 +21,12 @@
         android:paddingHorizontal="12dp"
         android:paddingVertical="8dp">
 
+        <com.github.kr328.clash.design.icon.GroupIconView
+            android:id="@+id/group_block_icon"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginEnd="10dp" />
+
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"

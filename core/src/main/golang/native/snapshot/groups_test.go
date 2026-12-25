@@ -125,3 +125,31 @@ rules:
 		t.Fatalf("a valid config without groups must yield \"[]\", got %q", got)
 	}
 }
+
+// The offline picker shows the icons with the VPN off, so they have to survive the resolve for every
+// group type, exactly as written.
+func TestResolvedGroups_IconIsReported(t *testing.T) {
+	groups := decodeGroups(t, ResolvedGroupsJSON([]byte(`
+proxies:
+  - {name: n, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: a}
+proxy-groups:
+  - {name: sel, type: select, icon: "https://example.com/a.png?x=1&y=2", proxies: [n]}
+  - {name: auto, type: url-test, icon: "data:image/png;base64,QUJD", proxies: [n]}
+  - {name: fb, type: fallback, icon: "🚀", proxies: [n]}
+  - {name: lb, type: load-balance, icon: LB, proxies: [n]}
+  - {name: plain, type: select, proxies: [n]}
+rules: ["MATCH,sel"]
+`)))
+	want := map[string]string{
+		"sel":   "https://example.com/a.png?x=1&y=2",
+		"auto":  "data:image/png;base64,QUJD",
+		"fb":    "🚀",
+		"lb":    "LB",
+		"plain": "",
+	}
+	for name, icon := range want {
+		if got := groupByName(t, groups, name).Icon; got != icon {
+			t.Errorf("%s: icon %q, want %q", name, got, icon)
+		}
+	}
+}

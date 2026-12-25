@@ -537,6 +537,7 @@ class CompanionRemoteActivity : BaseActivity<CompanionRemoteDesign>() {
         now = g.now,
         selectable = g.selectable,
         nodes = g.nodes.map { RemoteProxyNode(it.name, it.type, it.delay) },
+        icon = g.icon,
     )
 
     private fun profileMeta(p: ProfileInfo): String = buildList {

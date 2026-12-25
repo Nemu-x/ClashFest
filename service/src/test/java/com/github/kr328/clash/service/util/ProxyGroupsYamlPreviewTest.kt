@@ -1,5 +1,6 @@
 package com.github.kr328.clash.service.util
 
+import com.github.kr328.clash.core.model.GroupIconLimits
 import com.github.kr328.clash.core.model.ProfileSnapshot
 import com.github.kr328.clash.core.model.Proxy
 import kotlinx.serialization.json.JsonArray
@@ -265,5 +266,28 @@ class ProxyGroupsYamlPreviewTest {
                 name.length + row.members.sumOf(String::length)
             } <= PreviewResourceLimits.MAX_OUTPUT_CHARS,
         )
+    }
+
+    @Test
+    fun parseProxyGroupsPreview_carriesIconsAndDropsOversizedOnes() {
+        fun withIcon(name: String, icon: String) =
+            JsonObject(group(name, proxies = listOf("n")) + ("icon" to JsonPrimitive(icon)))
+        val big = "data:image/png;base64," + "A".repeat(GroupIconLimits.MAX_CHARS - 100)
+        val rows = ProxyGroupsYamlPreview.parseProxyGroupsPreview(
+            ProfileSnapshot(
+                proxyGroups = listOf(
+                    withIcon("url", " https://example.com/a.png "),
+                    withIcon("huge", big + "A".repeat(200)),
+                    group("none", proxies = listOf("n")),
+                ) + (1..4).map { withIcon("big$it", big) } + withIcon("emoji", "🚀"),
+            ),
+        )
+
+        assertEquals("https://example.com/a.png", rows["url"]?.icon)
+        assertEquals("", rows["huge"]?.icon)
+        assertEquals("", rows["none"]?.icon)
+        assertEquals("🚀", rows["emoji"]?.icon)
+        assertTrue(rows.values.sumOf { it.icon.length } <= GroupIconLimits.MAX_TOTAL_CHARS)
+        assertEquals(listOf("n"), rows["huge"]?.members)
     }
 }

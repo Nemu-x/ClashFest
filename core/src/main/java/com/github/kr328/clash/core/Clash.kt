@@ -182,6 +182,7 @@ object Clash {
     fun queryGroup(name: String, sort: ProxySort): ProxyGroup {
         return Bridge.nativeQueryGroup(name, sort.name)
             ?.let { Json.Default.decodeFromString(ProxyGroup.serializer(), it) }
+            ?.let { it.copy(icon = GroupIconLimits.clip(it.icon)) }
             ?: ProxyGroup(Proxy.Type.Unknown, emptyList(), "")
     }
 

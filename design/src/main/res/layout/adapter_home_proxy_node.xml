@@ -51,6 +51,12 @@
             android:textSize="14sp"
             android:visibility="gone"
             tools:text="US" />
+
+        <com.github.kr328.clash.design.icon.GroupIconView
+            android:id="@+id/proxy_group_icon"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_gravity="center" />
     </FrameLayout>
 
     <LinearLayout

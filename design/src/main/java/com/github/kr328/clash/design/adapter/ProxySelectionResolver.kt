@@ -233,6 +233,17 @@ internal class ProxySelectionResolver(private val adapter: ProfileAdapter) {
         ).withSelectionOverlay(profile.uuid, groupName)
     }
 
+    /**
+     * The `icon` of [groupName], or an empty string. The engine's own answer once the group is
+     * loaded; until then, and with the VPN off, the preview — both read the same config.
+     */
+    internal fun groupIcon(profile: Profile, groupName: String): String {
+        if (useEngineFor(profile)) {
+            uniqueGroupMatch(adapter.proxyDetails, groupName)?.icon?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return adapter.offlinePreviewByProfile[profile.uuid]?.let { uniqueGroupMatch(it, groupName) }?.icon.orEmpty()
+    }
+
     internal fun hasLiveProxyDetail(profile: Profile, groupName: String): Boolean {
         if (!useEngineFor(profile)) return false
         if (adapter.proxyDetails.containsKey(groupName)) return true

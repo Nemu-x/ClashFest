@@ -260,6 +260,7 @@ object ProxyGroupsYamlPreview {
                 ?.takeIf { it.isNotEmpty() && it.length <= PreviewResourceLimits.MAX_NAME_CHARS }
                 ?: continue
             val type = yamlGroupType(g)
+            val icon = g.stringField("icon").orEmpty()
             val fromProxies = g.stringList("proxies")
             val useList = g.stringList("use")
             // mihomo treats declared `proxies:` and include-all-* as additive, so a
@@ -288,18 +289,18 @@ object ProxyGroupsYamlPreview {
             }
             when {
                 members.isNotEmpty() -> {
-                    out[name] = ProxyGroupPreviewRow(type, members, hidden)
+                    out[name] = ProxyGroupPreviewRow(type, members, hidden, icon)
                     totalMembers += members.size
                 }
                 dynamicPreviewUnavailable ->
-                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden)
+                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden, icon)
                 useList.isNotEmpty() ->
-                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden)
+                    out[name] = ProxyGroupPreviewRow(type, emptyList(), hidden, icon)
                 else -> Unit
             }
             if (totalMembers >= PreviewResourceLimits.MAX_TOTAL_MEMBERS) break
         }
-        return out
+        return out.withBoundedIcons()
     }
 
     /** @see parseProxyGroupsPreview — members only (compatibility). */
