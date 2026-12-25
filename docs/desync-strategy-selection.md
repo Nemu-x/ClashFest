@@ -46,10 +46,24 @@ Measured with the finished selector on a Moto razr 40 (Android 15), Wi-Fi of the
 - handshakes with four assigned video servers: 40 of 40; uploads of 1 to 60 KB: 71 of 72 to YouTube and its servers;
 - Discord: a script of 13.6 MB, the CDN and the gateway's WebSocket. Outside the VPN the script timed out.
 
-**Shorts start late there**, 4 to 6 s after a swipe, and some not within 12 s. The app asks one video server for
-the clip, gives up after 4.1 s even while data arrives, asks the usual way and plays. The transfers above say that
-the strategy is not what it waits for; the cause is unknown. Reachable ad servers and refused QUIC (0065) did not
-change it.
+**Shorts start late there**, 4 to 6 s after a swipe, and some not within 12 s. The app asks a video server for a
+quick start of the clip first, gives up after 4.1 s (its own limit, not one of ours), then asks the usual way and
+plays. The two requests, traced per connection on the phone:
+
+| Route of the YouTube app | First request, about 8 KB up | Start |
+|---|---|---|
+| all through a foreign node | answered with 18-22 KB within 0.3 s, media follows | 2.4-3.8 s |
+| all through desync | goes to the provider's own video cache: nothing, a few KB, or data the app does not start from | 6.2 s and more |
+| video through desync, the rest through a node | goes to a Google cluster, same strategy, answered at once | 2.9-4.8 s |
+
+The usual request to the same cache with the same strategy runs at full speed. So neither the strategy nor a
+timeout is what the app waits for: the provider's cache does not serve the quick start. What it answers inside the
+TLS stream was not seen, so this is the explanation that fits, not a proof. IPv6 leads to the same cache and
+changes nothing, nor did refused QUIC (0065), reachable ad servers or a blocked `redirector.googlevideo.com`.
+
+With a subscription, `redirector.googlevideo.com` through its node brought 1.6-4.0 s in 5 of 9
+starts and over 9 s in the other 4. That is not reliable enough for a default rule. A desync-only profile has no
+node to do it with.
 
 ## What is checked
 
