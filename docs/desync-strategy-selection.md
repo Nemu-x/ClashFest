@@ -40,6 +40,17 @@ arrive before it is sent again. It depends on no hop count. It does not carry Di
 `tlsrec-1s-split-64s` does, so each service has its own choice. A cut 20 bytes into the name is not enough
 for the 41-byte names of video servers: the rest stays readable.
 
+Measured with the finished selector on a Moto razr 40 (Android 15), Wi-Fi of the same provider, through the VPN:
+
+- a YouTube video in ranges of 500 KB from the assigned server: 16 of 16, eight of them at once;
+- handshakes with four assigned video servers: 40 of 40; uploads of 1 to 60 KB: 89 of 90 to YouTube and its servers;
+- Discord: a script of 13.6 MB, the CDN and the gateway's WebSocket. Outside the VPN the script timed out.
+
+**Shorts start late there**, 4 to 6 s after a swipe, and some not within 12 s. The app asks one video server for
+the clip, gives up after 4.1 s even while data arrives, asks the usual way and plays. The transfers above say that
+the strategy is not what it waits for; the cause is unknown. Reachable ad servers and refused QUIC (0065) did not
+change it.
+
 ## What is checked
 
 A candidate has to pass every probe of the service (`services.go`):
