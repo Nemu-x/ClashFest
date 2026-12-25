@@ -42,7 +42,7 @@ xuhaoyang/ClashForAndroid
   - Поведение управляется `ProxyHardeningMode` в `ServiceStore`: `Strict` (default на Android 10+), `Compat` (default ниже 10), `Off`.
 - **Не открывать SOCKS5 без auth наружу никогда.** SOCKS5 без `authentication` на Android 10+ отключён по умолчанию (фикс уязвимости: `https://publish.obsidian.md/zapret/VLESS-SOCKS5-vulnerability`).
 - **Защита tun0 от чужих UID — на уровне ОС, не в ядре.** Гейт доступа — per-app VPN: `TunService` через `addAllowedApplication`/`addDisallowedApplication` (по `accessControlMode`/`accessControlPackages`) задаёт, чей трафик вообще попадает в туннель. `ConnectivityManager.getConnectionOwnerUid()` (в `TunModule.queryUid`) НЕ является гейтом — он лишь резолвит имя пакета (`app.QueryAppByUid`) для правил `PROCESS-NAME` и логов; `uid == -1` (lookup не удался / API<29) означает «пакет не определён», а не «разрешить».
-- **Внешнее управление VPN** (`ExternalControlActivity`, экшены `START/STOP/TOGGLE_CLASH`) гейтится настройкой `allowExternalControl` (default on); внешний стоп показывает нотификацию (не сайлентный). Экшены — в неймспейсе `${applicationId}.action.*` (а не upstream `com.github.metacubex.clash.meta.action.*`).
+- **Внешнее управление VPN** (`ExternalControlActivity`, экшены `START/STOP/TOGGLE_CLASH`) гейтится настройкой `allowExternalControl` (default off); внешний стоп показывает нотификацию (не сайлентный). Экшены — в неймспейсе `${applicationId}.action.*` (а не upstream `com.github.metacubex.clash.meta.action.*`).
 - **Любые сетевые загрузки** (geoip/geosite/подписки) — только с доверенных хостов из allowlist (см. п. 4), fail-closed, с таймаутами + ретраями.
 
 ## 3. Стиль кода
@@ -69,7 +69,7 @@ fastly.jsdelivr.net
 
 При импорте подписки агент **обязан**:
 1. Любой `geox-url` с недоверенного хоста — переписать на доверенный primary (а не «проверять валидность»); пустой/малформед — тоже fail-closed на primary.
-2. Bundled geo-ассеты (`geoip.metadb`, `geoip.dat`, …) ставятся в `files/clash/` через `ensureBundledGeoAssets` (`GeoAssetInstaller`); периодический онлайн-апдейт ядром гасится (`geo-auto-update: false` в `GeoUrlSanitizer`).
+2. Гео-базы (`geoip.metadb`, `geoip.dat`, `geosite.dat`, `ASN.mmdb`) в APK **не бандлить**. Ядро качает нужную базу по требованию (`native/geofetch`) из выбранного источника или его зеркала, проверяет и заменяет атомарно; уже лежащие на устройстве базы сохраняются. Периодический апдейт ядром по умолчанию гасится (`geo-auto-update: false` в `GeoUrlSanitizer`). Если базы нет и ни одно зеркало не ответило — профиль не чинить и не откатывать, показать ошибку (`docs/errors.md`, 5a-geo).
 3. Никогда не блокировать UI-поток на сетевых операциях.
 
 ## 5. UI / UX правила
@@ -100,6 +100,13 @@ fastly.jsdelivr.net
 
 - «Hardening»-логика применяется как пост-процессинг к композированному `config.yaml` при сохранении/обновлении (`YamlHardener.hardenProfile` + рантайм `ProxyHardener`).
 - Оригинальный пользовательский YAML сохраняется рядом как `config.original.yaml` (создаётся при первой hardening-правке, далее не перезаписывается) для возможности восстановления.
+
+### Desync
+
+- Стратегию маршрута выбирает только селектор ядра `native/desync` (см. `docs/desync-strategy-selection.md`); второй механизм рядом не заводить.
+- Успех = данные дошли. TLS-рукопожатие, 204 с чужого адреса, страница ошибки или одна главная страница успехом не считаются; проверять оба размера ClientHello и назначенный видеосервер YouTube.
+- `ErrFakeBusy` и одиночный таймаут не считаются отказом стратегии. Desync-only профиль никогда не уходит молча в обычный `DIRECT`.
+- Глобальные дефолты (`fake.hold` 20 мс и др.) и каталог стратегий менять только по замерам, результаты класть в тот же документ.
 
 ## 7. Git / Workflow
 
@@ -134,4 +141,4 @@ fastly.jsdelivr.net
 
 ---
 
-Файл версии: 3. Любые изменения этих правил — отдельным PR с явным согласованием.
+Файл версии: 4. Любые изменения этих правил — отдельным PR с явным согласованием.
