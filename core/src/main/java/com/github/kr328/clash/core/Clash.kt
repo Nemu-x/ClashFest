@@ -50,6 +50,21 @@ object Clash {
         Bridge.nativeCancelGeoDownload()
     }
 
+    /**
+     * Milliseconds until a geodata database the running profile uses is due for an update by the
+     * profile's `geo-auto-update` and `geo-update-interval`; null when the profile wants none.
+     */
+    fun queryGeoUpdateDue(): Long? = Bridge.nativeQueryGeoUpdateDue().takeIf { it >= 0 }
+
+    /** Downloads the databases that are due. */
+    fun updateStaleGeo(): CompletableDeferred<Unit> =
+        CompletableDeferred<Unit>().apply { Bridge.nativeUpdateStaleGeo(this) }
+
+    /** Stops [updateStaleGeo], but no download a profile waits for. */
+    fun cancelGeoUpdate() {
+        Bridge.nativeCancelGeoUpdate()
+    }
+
     /** Slows or pauses the core's periodic work (core patch 0044); traffic is not affected. */
     fun setPowerMode(mode: PowerMode) {
         Bridge.nativeSetPowerMode(mode.native)

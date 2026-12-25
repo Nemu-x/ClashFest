@@ -29,6 +29,7 @@ class ClashService : BaseService() {
         val close = install(CloseModule(self))
         val config = install(ConfigurationModule(self))
         val network = install(NetworkObserveModule(self))
+        install(GeoUpdateModule(self, network.underlying))
 
         if (store.dynamicNotification)
             install(DynamicNotificationModule(self))

@@ -10,6 +10,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 /** The text for an error the user sees: the engine's own, except for a geodata database it could not get. */
 fun Context.errorText(message: String): String = when {
     GeoDataErrors.isCancelled(message) -> getString(R.string.geodata_download_cancelled)
+    GeoDataErrors.isNothingToUpdate(message) -> getString(R.string.geo_update_nothing)
     GeoDataErrors.isUnavailable(message) ->
         getString(R.string.format_geodata_unavailable, GeoDataErrors.detail(message))
     else -> message

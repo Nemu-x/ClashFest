@@ -48,6 +48,10 @@ fun Context.sendOverrideChanged() {
     sendBroadcastSelf(intent)
 }
 
+fun Context.sendGeoUpdateSettingsChanged() {
+    sendBroadcastSelf(Intent(Intents.ACTION_GEO_UPDATE_SETTINGS_CHANGED))
+}
+
 fun Context.sendConnectionsChanged() {
     sendBroadcastSelf(Intent(Intents.ACTION_CONNECTIONS_CHANGED))
 }

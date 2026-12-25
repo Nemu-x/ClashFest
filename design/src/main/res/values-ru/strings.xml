@@ -166,6 +166,9 @@
     <string name="geo_update_action">Обновить GeoIP/GeoSite</string>
     <string name="geo_update_progress">Загрузка GeoIP и GeoSite…</string>
     <string name="geo_update_success">GeoIP/GeoSite обновлены</string>
+    <string name="geo_update_nothing">Ни один профиль не использует гео-базы, и на устройстве их нет</string>
+    <string name="geo_update_over_metered">Фоновое обновление через мобильную сеть</string>
+    <string name="geo_update_over_metered_summary">Для профилей, которые просят обновлять свои базы (geo-auto-update). Выключено — только через безлимитные сети. В роуминге никогда.</string>
     <string name="import_local_geo_databases">Локальный импорт геобаз</string>
     <string name="advanced_settings">Расширенные</string>
     <string name="help">Помощь</string>

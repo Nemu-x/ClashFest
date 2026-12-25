@@ -13,6 +13,9 @@ import com.github.kr328.clash.service.util.asSocketAddressText
 import com.github.kr328.clash.service.util.sendConnectionsChanged
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.selects.select
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -72,7 +75,31 @@ class NetworkObserveModule(service: Service) : Module<Network?>(service) {
         val notVpn = hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         val notRestricted = hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
 
-        return "$transports|$validated|$notVpn|$notRestricted"
+        val unmetered = hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+
+        return "$transports|$validated|$notVpn|$notRestricted|$unmetered|${isRoaming()}"
+    }
+
+    private fun NetworkCapabilities.isRoaming(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            !hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+
+    private val underlyingNetwork = MutableStateFlow<UnderlyingNetwork?>(null)
+
+    /** The network the VPN runs over, null while there is none or nothing is known about it. */
+    val underlying: StateFlow<UnderlyingNetwork?> = underlyingNetwork.asStateFlow()
+
+    @Suppress("DEPRECATION") // the only way to ask before Android 9
+    private fun publishUnderlying(network: Network?) {
+        underlyingNetwork.value = network?.let {
+            networkInfos[it]?.capabilities ?: connectivity.getNetworkCapabilities(it)
+        }?.let {
+            UnderlyingNetwork(
+                metered = !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                roaming = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.isRoaming()
+                else connectivity.getNetworkInfo(network)?.isRoaming != false,
+            )
+        }
     }
 
     private val networkInfos = ConcurrentHashMap<Network, NetworkInfo>()
@@ -248,6 +275,7 @@ class NetworkObserveModule(service: Service) : Module<Network?>(service) {
             Clash.notifyDnsChanged(dnsList)
         }
         notifyNetworkChange(network)
+        publishUnderlying(network)
     }
 
     @Volatile

@@ -10,6 +10,7 @@ import (
 	"cfa/native/snapshot"
 
 	"github.com/metacubex/mihomo/common/yaml"
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/log"
@@ -69,8 +70,11 @@ func Load(path string) error {
 
 	logDns(rawCfg)
 
+	// The databases this config uses are those it asks for from here on.
+	running := geodata.SwapUsage(geodata.Usage{})
 	cfg, err := Parse(rawCfg)
 	if err != nil {
+		geodata.SwapUsage(running)
 		log.Errorln("Load %s: %s", path, err.Error())
 
 		return err
@@ -116,6 +120,7 @@ func LoadDefault() {
 		panic(err.Error())
 	}
 	rawCfg.Profile.StoreSelected = false
+	geodata.SwapUsage(geodata.Usage{})
 	cfg, err := config.ParseRawConfig(rawCfg)
 	if err != nil {
 		panic(err.Error())

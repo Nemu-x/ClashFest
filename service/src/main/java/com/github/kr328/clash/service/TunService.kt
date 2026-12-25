@@ -38,6 +38,7 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
         val tun = install(TunModule(self))
         val config = install(ConfigurationModule(self))
         val network = install(NetworkObserveModule(self))
+        install(GeoUpdateModule(self, network.underlying))
 
         if (store.dynamicNotification)
             install(DynamicNotificationModule(self))

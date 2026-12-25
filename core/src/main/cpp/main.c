@@ -88,6 +88,30 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeCancelGeoDownload(JNIEnv *e
 }
 
 JNIEXPORT jlong JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryGeoUpdateDue(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    return queryGeoUpdateDue();
+}
+
+JNIEXPORT void JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeUpdateStaleGeo(JNIEnv *env, jobject thiz,
+                                                                    jobject completable) {
+    TRACE_METHOD();
+
+    jobject _completable = new_global(completable);
+
+    updateStaleGeo(_completable);
+}
+
+JNIEXPORT void JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeCancelGeoUpdate(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    cancelGeoUpdate();
+}
+
+JNIEXPORT jlong JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryTrafficNow(JNIEnv *env, jobject thiz) {
     TRACE_METHOD();
 

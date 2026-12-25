@@ -7,6 +7,7 @@ import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.design.util.errorText
 import com.github.kr328.clash.design.util.showExceptionToast
 import com.github.kr328.clash.service.store.ServiceStore
+import com.github.kr328.clash.service.util.sendGeoUpdateSettingsChanged
 import com.github.kr328.clash.util.GeoDatabaseImportKind
 import com.github.kr328.clash.util.GeoDatabaseImportResult
 import com.github.kr328.clash.util.geoDatabaseImportAcceptedExtensionsLabel
@@ -27,6 +28,7 @@ class GeoDataSourceSettingsActivity : BaseActivity<GeoDataSourceSettingsDesign>(
             customGeoSite = service.geoDataCustomGeoSite.takeIf { it.isNotBlank() },
             customMmdb = service.geoDataCustomMmdb.takeIf { it.isNotBlank() },
             customAsn = service.geoDataCustomAsn.takeIf { it.isNotBlank() },
+            updateOverMetered = service.geoUpdateOverMetered,
         )
 
         fun save() {
@@ -35,6 +37,10 @@ class GeoDataSourceSettingsActivity : BaseActivity<GeoDataSourceSettingsDesign>(
             service.geoDataCustomGeoSite = config.customGeoSite?.trim().orEmpty()
             service.geoDataCustomMmdb = config.customMmdb?.trim().orEmpty()
             service.geoDataCustomAsn = config.customAsn?.trim().orEmpty()
+            if (service.geoUpdateOverMetered != config.updateOverMetered) {
+                service.geoUpdateOverMetered = config.updateOverMetered
+                sendGeoUpdateSettingsChanged()
+            }
         }
         defer { save() }
 
