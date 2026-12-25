@@ -1273,6 +1273,15 @@ the library and is planned for 0.3.2, so `fake.hold` and the timeouts keep their
 Origin: getmikan/Citrus#252 (Nemu-x), with this core's dial options and loop detection. Tests: `adapter/outbound`,
 those with a real decoy on Linux only.
 
+### 0069 UDP listeners: an atomic closed flag
+
+The read loop of the Shadowsocks and the tunnel UDP listener looked at a plain `closed` flag after a failed read,
+while `Close` set it from another goroutine: a data race. The effect is small, at worst one more read after `Close`.
+Only profiles with such a listener use the code; options and behaviour stay the same.
+
+Origin: getmikan/Citrus#254 (Nemu-x), unchanged. Tests: `listener/shadowsocks`, `listener/tunnel`; the race itself
+shows only with `-race`. Delete when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

@@ -1,0 +1,182 @@
+ClashFest core patch 0069: the closed flag of the UDP listeners is atomic.
+From getmikan/Citrus#254 by Nemu-x, unchanged.
+
+- the read loop of the Shadowsocks and the tunnel UDP listener looks at the
+  flag after a failed read while Close sets it from another goroutine.
+
+diff --git a/listener/shadowsocks/close_race_test.go b/listener/shadowsocks/close_race_test.go
+new file mode 100644
+index 00000000..18529d06
+--- /dev/null
++++ b/listener/shadowsocks/close_race_test.go
+@@ -0,0 +1,29 @@
++package shadowsocks
++
++import (
++	"net"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter/inbound"
++	"github.com/metacubex/mihomo/transport/shadowsocks/core"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A datagram that does not decrypt fails the read, and the read loop looks
++// whether the listener was closed. That must not race with Close (seen under
++// -race only).
++func TestUDPCloseAfterBadDatagram(t *testing.T) {
++	cipher, err := core.PickCipher("aes-128-gcm", nil, "password")
++	require.NoError(t, err)
++	l, err := NewUDP("127.0.0.1:0", inbound.NewListenConfig(), cipher, nil)
++	require.NoError(t, err)
++	client, err := net.Dial("udp", l.LocalAddr().String())
++	require.NoError(t, err)
++	defer client.Close()
++	_, err = client.Write(make([]byte, 256))
++	require.NoError(t, err)
++	time.Sleep(50 * time.Millisecond) // the loop has looked
++	require.NoError(t, l.Close())
++}
+diff --git a/listener/shadowsocks/udp.go b/listener/shadowsocks/udp.go
+index 387cec87..8987c942 100644
+--- a/listener/shadowsocks/udp.go
++++ b/listener/shadowsocks/udp.go
+@@ -3,6 +3,7 @@ package shadowsocks
+ import (
+ 	"context"
+ 	"net"
++	"sync/atomic"
+ 
+ 	"github.com/metacubex/mihomo/adapter/inbound"
+ 	N "github.com/metacubex/mihomo/common/net"
+@@ -15,7 +16,7 @@ import (
+ 
+ type UDPListener struct {
+ 	packetConn net.PacketConn
+-	closed     bool
++	closed     atomic.Bool
+ }
+ 
+ func NewUDP(addr string, lc C.InboundListenConfig, pickCipher core.Cipher, tunnel C.Tunnel, additions ...inbound.Addition) (*UDPListener, error) {
+@@ -28,7 +29,7 @@ func NewUDP(addr string, lc C.InboundListenConfig, pickCipher core.Cipher, tunne
+ 		log.Warnln("Failed to Reuse UDP Address: %s", err)
+ 	}
+ 
+-	sl := &UDPListener{l, false}
++	sl := &UDPListener{packetConn: l}
+ 	conn := pickCipher.PacketConn(N.NewEnhancePacketConn(l))
+ 	go func() {
+ 		for {
+@@ -37,7 +38,7 @@ func NewUDP(addr string, lc C.InboundListenConfig, pickCipher core.Cipher, tunne
+ 				if put != nil {
+ 					put()
+ 				}
+-				if sl.closed {
++				if sl.closed.Load() {
+ 					break
+ 				}
+ 				continue
+@@ -50,7 +51,7 @@ func NewUDP(addr string, lc C.InboundListenConfig, pickCipher core.Cipher, tunne
+ }
+ 
+ func (l *UDPListener) Close() error {
+-	l.closed = true
++	l.closed.Store(true)
+ 	return l.packetConn.Close()
+ }
+ 
+diff --git a/listener/tunnel/close_race_test.go b/listener/tunnel/close_race_test.go
+new file mode 100644
+index 00000000..071e9892
+--- /dev/null
++++ b/listener/tunnel/close_race_test.go
+@@ -0,0 +1,48 @@
++package tunnel
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter/inbound"
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/stretchr/testify/require"
++)
++
++// failOnce is a socket whose first read fails and which stays open, as on
++// Windows after an ICMP "port unreachable" for an earlier reply.
++type failOnce struct {
++	net.PacketConn
++	failed atomic.Bool
++}
++
++func (c *failOnce) ReadFrom(p []byte) (int, net.Addr, error) {
++	if !c.failed.Swap(true) {
++		return 0, nil, errors.New("connection reset")
++	}
++	return c.PacketConn.ReadFrom(p)
++}
++
++type failOnceConfig struct{ C.InboundListenConfig }
++
++func (c failOnceConfig) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
++	pc, err := c.InboundListenConfig.ListenPacket(ctx, network, address)
++	if err != nil {
++		return nil, err
++	}
++	return &failOnce{PacketConn: pc}, nil
++}
++
++// After a failed read the loop looks whether the listener was closed. That
++// must not race with Close (seen under -race only).
++func TestUDPCloseAfterReadError(t *testing.T) {
++	l, err := NewUDP("127.0.0.1:0", "127.0.0.1:53", "", failOnceConfig{inbound.NewListenConfig()}, nil)
++	require.NoError(t, err)
++	time.Sleep(50 * time.Millisecond) // the loop has looked
++	require.NoError(t, l.Close())
++}
+diff --git a/listener/tunnel/udp.go b/listener/tunnel/udp.go
+index 1f14a1e9..a7dc4387 100644
+--- a/listener/tunnel/udp.go
++++ b/listener/tunnel/udp.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"net"
++	"sync/atomic"
+ 
+ 	"github.com/metacubex/mihomo/adapter/inbound"
+ 	"github.com/metacubex/mihomo/common/pool"
+@@ -16,7 +17,7 @@ type PacketConn struct {
+ 	addr   string
+ 	target socks5.Addr
+ 	proxy  string
+-	closed bool
++	closed atomic.Bool
+ }
+ 
+ // RawAddress implements C.Listener
+@@ -31,7 +32,7 @@ func (l *PacketConn) Address() string {
+ 
+ // Close implements C.Listener
+ func (l *PacketConn) Close() error {
+-	l.closed = true
++	l.closed.Store(true)
+ 	return l.conn.Close()
+ }
+ 
+@@ -63,7 +64,7 @@ func NewUDP(addr, target, proxy string, lc C.InboundListenConfig, tunnel C.Tunne
+ 			n, remoteAddr, err := l.ReadFrom(buf)
+ 			if err != nil {
+ 				pool.Put(buf)
+-				if sl.closed {
++				if sl.closed.Load() {
+ 					break
+ 				}
+ 				continue
