@@ -55,6 +55,8 @@ object Bridge {
 
     external fun nativeSetAgeSecretKey(key: String?)
     external fun nativeSetRealityPolicy(version: String?, mlkem: Int)
+    external fun nativeSetFingerprintPolicy(policy: Int)
+    external fun nativeQueryEffectiveFingerprint(name: String): String
     external fun nativeGenX25519KeyPair(): String?
     external fun nativeGenHybridKeyPair(): String?
     external fun nativeVeritySecretKeys(secretKeys: String): Boolean

@@ -69,16 +69,24 @@ class RealityCompatTest {
         (YamlFormatting.parseRootMap(yaml)!!["proxies"] as List<Map<String, Any?>>).associateBy { it["name"].toString() }
 
     @Test
-    fun enablesMlkemAndPinsChromeOnRealityProxies() {
+    fun enablesMlkemAndFillsInAMissingFingerprint() {
         val out = RealityCompat.applyToText(base)!!
         val p = proxies(out)
         // missing fingerprint -> chrome; flag on
         assertEquals("chrome", p["r1"]!!["client-fingerprint"])
         assertEquals(true, (p["r1"]!!["reality-opts"] as Map<*, *>)["support-x25519mlkem768"])
         assertEquals("0123abcd", (p["r1"]!!["reality-opts"] as Map<*, *>)["short-id"])
-        // firefox (no ML-KEM in utls 1.8.8) -> chrome; flag on
-        assertEquals("chrome", p["r2"]!!["client-fingerprint"])
+        // an explicit fingerprint stays; flag on
+        assertEquals("firefox", p["r2"]!!["client-fingerprint"])
         assertEquals(true, (p["r2"]!!["reality-opts"] as Map<*, *>)["support-x25519mlkem768"])
+    }
+
+    @Test
+    fun explicitFingerprintsSurvive() {
+        for (name in listOf("firefox", "chrome133", "chrome155", "firefox160", "safari", "random", "randomized", "auto")) {
+            val out = RealityCompat.applyToText(base.replace("client-fingerprint: firefox", "client-fingerprint: $name"))!!
+            assertEquals(name, proxies(out)["r2"]!!["client-fingerprint"])
+        }
     }
 
     @Test
@@ -125,7 +133,7 @@ class RealityCompatTest {
         assertEquals("firefox", proxies(off)["r2"]!!["client-fingerprint"])
         val on = ConfigComposer.compose(base, UserLayer(), geo, com.github.kr328.clash.service.model.ProxyHardeningMode.Off, realityCompat = true)
         assertTrue(on.contains("support-x25519mlkem768: true"))
-        assertEquals("chrome", proxies(on)["r2"]!!["client-fingerprint"])
+        assertEquals("firefox", proxies(on)["r2"]!!["client-fingerprint"])
     }
 
     @Test

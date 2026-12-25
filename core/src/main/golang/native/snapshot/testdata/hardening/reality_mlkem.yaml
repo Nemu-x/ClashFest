@@ -27,7 +27,7 @@ proxies:
     server: 127.0.0.4
     port: 443
     password: pw
-    client-fingerprint: chrome
+    client-fingerprint: firefox
     reality-opts:
         public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
         support-x25519mlkem768: true

@@ -357,6 +357,18 @@ object Clash {
         Bridge.nativeSetRealityPolicy(clientVersion?.trim()?.takeIf { it.isNotEmpty() }, mlkem.native)
     }
 
+    /** What `client-fingerprint: chrome` / `firefox` mean (core patch 0045). Set before loading a profile. */
+    fun setFingerprintPolicy(policy: FingerprintPolicy) {
+        Bridge.nativeSetFingerprintPolicy(policy.native)
+    }
+
+    /**
+     * The browser hello that `client-fingerprint: [name]` sends under the current policy
+     * ("chrome 155"), or null when the name stands for none.
+     */
+    fun queryEffectiveFingerprint(name: String): String? =
+        Bridge.nativeQueryEffectiveFingerprint(name).takeIf { it.isNotEmpty() }
+
     private val DesyncJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false

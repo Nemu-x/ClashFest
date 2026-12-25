@@ -125,6 +125,7 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                 // REALITY compatibility knobs live in the core (patch series); like the age
                 // key they are process-global and must be set before the profile loads.
                 store.migrateRealityPolicy()
+                Clash.setFingerprintPolicy(store.fingerprintPolicy)
                 Clash.setRealityPolicy(store.realityClientVersion, store.realityMlkemPolicy)
 
                 fun applySessionOverrideBeforeLoad() {

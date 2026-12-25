@@ -53,6 +53,12 @@ object SubscriptionOverrides {
 
 object SubscriptionRequestHeaders {
     /**
+     * Tells the subscription server that `chrome` / `firefox` mean the current browsers here
+     * (docs/operator-api/headers.md). Sent only under the Modern policy.
+     */
+    const val HEADER_FINGERPRINT_POLICY = "X-Client-Fingerprint-Policy"
+
+    /**
      * The mihomo release tag the core was built from ("v1.19.32"), installed by the
      * Application from `core.BuildConfig.CORE_TAG`; common cannot depend on :core.
      * Null/blank means unknown and the UA then carries `clash.meta/mihomo`.
@@ -115,12 +121,18 @@ object SubscriptionRequestHeaders {
      * Native fetch already sets its own stable User-Agent in Go layer.
      * Inject UA only when user explicitly overrides it for a subscription.
      */
-    fun toNativeFetchJson(context: Context, userAgentOverride: String? = null): String {
+    fun toNativeFetchJson(
+        context: Context,
+        userAgentOverride: String? = null,
+        modernFingerprints: Boolean = false,
+    ): String {
         val map = LinkedHashMap<String, String>().apply {
             putAll(SubscriptionDeviceHeaders.headerMap(context))
             userAgentOverride?.trim()
                 ?.takeIf { it.isNotBlank() }
                 ?.let { put("User-Agent", it) }
+            // Subscription server only: native fetch keeps it from other hosts, redirects included.
+            if (modernFingerprints) put(HEADER_FINGERPRINT_POLICY, "modern")
         }
         return JSONObject(map as Map<*, *>).toString()
     }

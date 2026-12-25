@@ -75,4 +75,10 @@ interface IClashManager {
     fun queryGeoDownload(): String
 
     fun cancelGeoDownload()
+
+    /**
+     * The browser hellos that `chrome` and `firefox` stand for under the stored fingerprint policy,
+     * as the core names them ("chrome 155, firefox 160"). Appended last: see above.
+     */
+    fun describeFingerprintPolicy(): String
 }

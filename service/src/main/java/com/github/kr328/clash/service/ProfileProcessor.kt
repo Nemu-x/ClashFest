@@ -5,6 +5,7 @@ import android.net.Uri
 import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.common.util.SubscriptionUsage
 import com.github.kr328.clash.core.Clash
+import com.github.kr328.clash.core.model.FingerprintPolicy
 import com.github.kr328.clash.service.data.Imported
 import com.github.kr328.clash.service.data.ImportedDao
 import com.github.kr328.clash.service.data.Pending
@@ -101,7 +102,7 @@ object ProfileProcessor {
                         snapshot.source,
                         force,
                         ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
-                        SubscriptionRequestHeaders.toNativeFetchJson(context, userAgentOverride),
+                        subscriptionFetchHeaders(context, userAgentOverride),
                     ) {
                         try {
                             cb?.updateStatus(it)
@@ -122,7 +123,7 @@ object ProfileProcessor {
                         snapshot.source,
                         force,
                         ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
-                        SubscriptionRequestHeaders.toNativeFetchJson(context, null),
+                        subscriptionFetchHeaders(context, null),
                     ) {
                         try {
                             cb?.updateStatus(it)
@@ -322,7 +323,7 @@ object ProfileProcessor {
                                 url,
                                 true,
                                 ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
-                                SubscriptionRequestHeaders.toNativeFetchJson(context, userAgentOverride),
+                                subscriptionFetchHeaders(context, userAgentOverride),
                             ) {
                                 try {
                                     cb?.updateStatus(it)
@@ -343,7 +344,7 @@ object ProfileProcessor {
                                 url,
                                 true,
                                 ServiceStore(context).subscriptionUpdateViaProxy(snapshot.uuid),
-                                SubscriptionRequestHeaders.toNativeFetchJson(context, null),
+                                subscriptionFetchHeaders(context, null),
                             ) {
                                 try {
                                     cb?.updateStatus(it)
@@ -590,4 +591,11 @@ object ProfileProcessor {
                 throw IllegalArgumentException("Invalid interval")
         }
     }
+
+    private fun subscriptionFetchHeaders(context: Context, userAgentOverride: String?): String =
+        SubscriptionRequestHeaders.toNativeFetchJson(
+            context,
+            userAgentOverride,
+            modernFingerprints = ServiceStore(context).fingerprintPolicy == FingerprintPolicy.Modern,
+        )
 }
