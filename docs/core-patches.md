@@ -412,14 +412,8 @@ Upstream: none. Delete when the clients no longer need transfer-level probes.
 ### 0025 Transfer test for in-process callers
 
 ClashFest only. `route.ProxyTransfer` exposes 0024's test (any status accepted, returns the body
-bytes) to the bridge, which serves no external controller. `cfa/native/desync/transfer.go` uses it
-for automatic strategy selection: the candidate a route's fallback group picked by the delay test
-is also fetched with the transfer test (the service's large page, `discord.com/login` and
-`www.youtube.com/` with `min-bytes` 32768, else the group's test URL; `max-bytes` 65536, `stall`
-2000 ms). If it freezes, the other live candidates are tried in group order and the first that
-passes is pinned in the group; when none passes the route reports `working: false` and the Home
-card says the service needs a VPN. Checks run in the background when the status is read and are
-reused for 10 minutes (the groups' interval).
+bytes) to callers in the process. Automatic desync selection used it up to 1.5.1; it now calls
+`adapter.ProxyTransferWith` (0064), see `docs/desync-strategy-selection.md`.
 
 Upstream: none. Delete with 0024.
 
@@ -1120,8 +1114,8 @@ Measured on a Moto razr 40 over Wi-Fi with the hello of a test client, by what a
 
 So on a busy uplink the default is too short; `fake.hold: 120` costs that much more per connection.
 
-The library's `controller` package, whose waiting also changed, is not used here: strategies are chosen by
-the core's fallback groups.
+The library's `controller` package, whose waiting also changed, is not used here: strategies are chosen as
+`docs/desync-strategy-selection.md` describes.
 
 Origin: Citrus 886b6c7b (getmikan/Citrus #248). Tests: `adapter/outbound`, `cfa/native/desync`.
 
@@ -1203,6 +1197,15 @@ Origin: own code. Tests: `component/tls`, `adapter/outbound`; against real
 servers `core/src/test/compat/clashfest_mlkem_test.go`: copy it into `test/interop` of a Citrus checkout and
 run `MIHOMO_BIN=... CITRUS_BIN=... go test -tags interop -run ClashFestRealityMLKEM ./...`.
 
+### 0064 What automatic desync selection needs of the core
+
+`adapter.ProxyTransferWith` is the transfer test (0024, 0052) with options: a given address, a ClientHello
+without the post-quantum key share, the start of the body, a WebSocket up to the server's first message. The
+desync outbound takes a choice among the addresses DNS gave (`SetSteer`) and counts the connections of
+applications (`Dials`). The select group reads and writes its choice atomically.
+
+Origin: own code. Used by `docs/desync-strategy-selection.md`. Tests: `hub/route`, `adapter/outbound`,
+`adapter/outboundgroup`. Delete with 0021.
 
 ### Looked at and left out (2026-12-24)
 

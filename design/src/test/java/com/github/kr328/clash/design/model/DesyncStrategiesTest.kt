@@ -178,5 +178,16 @@ class DesyncStrategiesTest {
             ),
         )
         assertEquals(DesyncRuntimeSummary.Active(3, listOf("desync-discord")), DesyncRuntimeSummary.of(true, blocked))
+
+        val partial = loaded.copy(
+            routes = listOf(
+                DesyncRouteStatus(name = "desync-youtube", checked = true, partial = true),
+                DesyncRouteStatus(name = "desync-discord", checked = true),
+            ),
+        )
+        assertEquals(
+            DesyncRuntimeSummary.Active(2, needsVpn = listOf("desync-discord"), partial = listOf("desync-youtube")),
+            DesyncRuntimeSummary.of(true, partial),
+        )
     }
 }

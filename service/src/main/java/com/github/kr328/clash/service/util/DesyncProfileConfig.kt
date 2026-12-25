@@ -48,6 +48,25 @@ object DesyncProfileConfig {
         return yaml
     }
 
+    /**
+     * Brings the generated base of an existing profile up to this version of the generator: the
+     * strategies automatic selection chooses from are part of the YAML, and a profile written by an
+     * older version would keep the old ones until the user updates it. The base is
+     * `subscription.yaml` once the profile has one, else `config.yaml`. True when it changed.
+     */
+    fun refreshBase(
+        profileDir: File,
+        rawSettings: String?,
+        generator: (DesyncConfigRequest) -> DesyncGeneratedConfig = Clash::generateDesyncOnlyConfig,
+    ): Boolean {
+        val yaml = generate(rawSettings, generator)
+        val base = ProfileComposer.subscriptionFile(profileDir).takeIf { it.isFile }
+            ?: File(profileDir, "config.yaml")
+        if (base.isFile && base.readText() == yaml) return false
+        base.writeText(yaml)
+        return true
+    }
+
     /** Null when [settings] generate a profile, otherwise the reason (shown to the user). */
     fun check(
         settings: DesyncProfileSettings,

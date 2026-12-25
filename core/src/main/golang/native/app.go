@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"cfa/native/app"
+	"cfa/native/desync"
 
 	"github.com/metacubex/mihomo/log"
 )
@@ -35,6 +36,12 @@ func notifyDnsChanged(dnsList C.c_string) {
 	d := C.GoString(dnsList)
 
 	app.NotifyDnsChanged(d)
+}
+
+//export notifyNetworkChanged
+func notifyNetworkChanged(key C.c_string) {
+	defer guard("notifyNetworkChanged")()
+	desync.NetworkChanged(C.GoString(key))
 }
 
 //export notifyInstalledAppsChanged

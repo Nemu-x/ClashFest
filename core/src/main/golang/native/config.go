@@ -108,9 +108,9 @@ func load(completable unsafe.Pointer, path C.c_string) {
 
 		err := config.Load(path)
 		if err == nil {
-			// The overlay groups of the new config start on the subscription's
-			// route; their checks run in the background.
-			desync.StartOverlayRouting()
+			// The desync routes of the new config start on a safe choice
+			// (selector.go); their checks run in the background.
+			desync.StartSelection()
 		}
 		C.complete(completable, marshalString(err))
 

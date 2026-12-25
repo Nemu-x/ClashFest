@@ -323,14 +323,21 @@ internal class MainDashboard(private val activity: MainActivity) {
         val line = when (val summary = DesyncRuntimeSummary.of(running, status)) {
             DesyncRuntimeSummary.Stopped -> name
             DesyncRuntimeSummary.NotLoaded -> context.getString(R.string.desync_status_not_loaded, name)
-            is DesyncRuntimeSummary.Active -> if (summary.needsVpn.isEmpty()) {
-                context.getString(R.string.desync_status_active, name, summary.routes)
-            } else {
-                val services = summary.needsVpn.joinToString(", ") { route ->
+            is DesyncRuntimeSummary.Active -> {
+                fun names(routes: List<String>) = routes.joinToString(", ") { route ->
                     full?.services?.firstOrNull { "desync-${it.id}" == route }?.name
                         ?: if (route == "desync-custom") context.getString(R.string.desync_custom_domains) else route
                 }
-                context.getString(R.string.desync_status_active_needs_vpn, name, summary.routes, services)
+                when {
+                    summary.needsVpn.isNotEmpty() -> context.getString(
+                        R.string.desync_status_active_needs_vpn,
+                        name, summary.routes, names(summary.needsVpn + summary.partial),
+                    )
+                    summary.partial.isNotEmpty() -> context.getString(
+                        R.string.desync_status_active_partial, name, summary.routes, names(summary.partial),
+                    )
+                    else -> context.getString(R.string.desync_status_active, name, summary.routes)
+                }
             }
         }
         setDesyncStatusLine(line)

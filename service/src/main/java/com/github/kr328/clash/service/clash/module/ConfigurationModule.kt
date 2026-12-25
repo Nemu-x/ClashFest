@@ -13,6 +13,7 @@ import com.github.kr328.clash.service.store.ServiceStore
 import com.github.kr328.clash.service.util.GeoUrlSanitizer
 import com.github.kr328.clash.service.util.ConfigScriptPolicy
 import com.github.kr328.clash.service.util.DesyncOverlayPolicy
+import com.github.kr328.clash.service.util.DesyncProfileConfig
 import com.github.kr328.clash.service.util.ProfileOverlay
 import com.github.kr328.clash.service.util.ProxyDialerYamlEdit
 import com.github.kr328.clash.service.util.ProxyGroupsYamlEdit
@@ -180,6 +181,10 @@ class ConfigurationModule(service: Service) : Module<ConfigurationModule.LoadExc
                 runCatching {
                     val configFile = java.io.File(profileDir, "config.yaml")
                     val backup = configFile.takeIf { it.isFile }?.readText()
+                    if (active.desyncSettings != null) {
+                        runCatching { DesyncProfileConfig.refreshBase(profileDir, active.desyncSettings) }
+                            .onFailure { Log.w("Desync profile: keeping the config as it is", it) }
+                    }
                     ProfileOverlay.refreshFromStore(
                         profileDir, active.uuid, service.importedDir, store,
                         scriptRunner = ConfigScriptPolicy.runnerFor(service, active.uuid, active.name),

@@ -104,12 +104,9 @@ func TestGenerateConfigAuto(t *testing.T) {
 	var doc struct {
 		Proxies     []map[string]any `yaml:"proxies"`
 		ProxyGroups []struct {
-			Name     string   `yaml:"name"`
-			Type     string   `yaml:"type"`
-			Proxies  []string `yaml:"proxies"`
-			URL      string   `yaml:"url"`
-			Interval int      `yaml:"interval"`
-			Lazy     bool     `yaml:"lazy"`
+			Name    string   `yaml:"name"`
+			Type    string   `yaml:"type"`
+			Proxies []string `yaml:"proxies"`
 		} `yaml:"proxy-groups"`
 		Rules []string `yaml:"rules"`
 	}
@@ -119,12 +116,9 @@ func TestGenerateConfigAuto(t *testing.T) {
 	if len(doc.ProxyGroups) != 2 || len(doc.Proxies) != 2*len(auto) {
 		t.Fatalf("profile:\n%s", y)
 	}
-	for i, want := range []struct{ name, url string }{
-		{"desync-youtube", "https://www.youtube.com/generate_204"},
-		{CustomProxyName, "https://example.org/"},
-	} {
+	for i, want := range []struct{ name string }{{"desync-youtube"}, {CustomProxyName}} {
 		g := doc.ProxyGroups[i]
-		if g.Name != want.name || g.Type != "fallback" || g.URL != want.url || !g.Lazy || g.Interval != autoInterval {
+		if g.Name != want.name || g.Type != "select" {
 			t.Errorf("group %d = %+v", i, g)
 		}
 		if len(g.Proxies) != len(auto) || g.Proxies[0] != candidateName(want.name, AutoCandidates[0]) {

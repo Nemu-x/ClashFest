@@ -3,9 +3,7 @@ package desync
 import (
 	"encoding/json"
 	"sort"
-	"strings"
 
-	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/adapter/provider"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
@@ -27,53 +25,38 @@ type ProxyStatus struct {
 	UDPDiagnostics json.RawMessage `json:"udpDiagnostics,omitempty"`
 }
 
-// RouteStatus is a fallback group whose members are all desync proxies, as
-// automatic strategy selection generates one per route.
+// RouteStatus is a route with automatic strategy selection (selector.go).
 type RouteStatus struct {
 	Name string `json:"name"`
-	// Now is the candidate the group uses.
+	// Now is the member the group uses.
 	Now string `json:"now"`
-	// Checked: every candidate has been checked with the group's URL.
+	// Checked: the selection has decided on the route on this network.
 	Checked bool `json:"checked"`
-	// Working: some candidate passed its last check, and the transfer check
-	// (transfer.go) found none freezing. Checked && !Working means no
-	// strategy gets through: the service needs a VPN here.
+	// Working: the candidate in use delivers everything the service was
+	// checked for. Checked && !Working means no strategy does: the service
+	// needs a VPN here.
 	Working bool `json:"working"`
+	// Partial, with !Working: the best strategy delivers some of it.
+	Partial bool `json:"partial,omitempty"`
 	// Overlay: a route of the desync overlay on a subscription, where a
 	// route that is not Working goes the subscription's way (through the
 	// VPN) rather than nowhere.
 	Overlay bool `json:"overlay,omitempty"`
-
-	testURL string   // the group's delay-test URL
-	alive   []string // candidates that passed it, in group order
 }
 
-// overlayRouteStatus reports an overlay group (overlay.go): Checked once its
-// first check ran, Working while it uses a desync candidate (otherwise the
-// service goes the subscription's way).
-func overlayRouteStatus(p C.Proxy) (RouteStatus, bool) {
-	if p == nil || p.Type() != C.Selector || !strings.HasPrefix(p.Name(), "desync-") {
-		return RouteStatus{}, false
-	}
-	g, ok := p.Adapter().(*outboundgroup.Selector)
-	if !ok {
-		return RouteStatus{}, false
-	}
-	desync := false
-	for _, m := range g.Proxies() {
-		if m.Type() == C.Desync && strings.HasPrefix(m.Name(), p.Name()+"~") {
-			desync = true
-			break
+func (s *selection) status() []RouteStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []RouteStatus{}
+	for _, r := range s.routes {
+		d := s.decisions[r.name]
+		st := RouteStatus{Name: r.name, Checked: d.checked, Working: d.working, Partial: d.partial, Overlay: r.fallback != ""}
+		if g, ok := r.group.Adapter().(interface{ Now() string }); ok {
+			st.Now = g.Now()
 		}
+		out = append(out, st)
 	}
-	if !desync {
-		return RouteStatus{}, false
-	}
-	r := RouteStatus{Name: p.Name(), Now: g.Now(), Overlay: true}
-	if v, ok := overlayVerdicts.Load(p.Name()); ok {
-		r.Checked, r.Working = true, v.(overlayVerdict).desync
-	}
-	return r, true
+	return out
 }
 
 // Status lists the desync proxies of the running configuration.
@@ -85,11 +68,11 @@ type Status struct {
 // QueryStatus reads the loaded configuration: top-level proxies and those of
 // proxy providers.
 func QueryStatus() Status {
-	return collectStatus(tunnel.Proxies(), tunnel.Providers())
+	return collectStatus(tunnel.Proxies(), tunnel.Providers(), selector)
 }
 
-func collectStatus(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider) Status {
-	out := Status{Proxies: []ProxyStatus{}, Routes: []RouteStatus{}}
+func collectStatus(proxies map[string]C.Proxy, providers map[string]P.ProxyProvider, sel *selection) Status {
+	out := Status{Proxies: []ProxyStatus{}, Routes: sel.status()}
 	seen := map[[2]string]bool{}
 	add := func(p C.Proxy, providerName string) {
 		if p == nil || p.Type() != C.Desync {
@@ -125,15 +108,6 @@ func collectStatus(proxies map[string]C.Proxy, providers map[string]P.ProxyProvi
 	for _, p := range proxies {
 		add(p, "")
 	}
-	for _, p := range proxies {
-		if r, ok := routeOf(p, proxies); ok {
-			applyTransfer(p, &r, proxies)
-			out.Routes = append(out.Routes, r)
-		} else if r, ok := overlayRouteStatus(p); ok {
-			out.Routes = append(out.Routes, r)
-		}
-	}
-	sort.Slice(out.Routes, func(i, j int) bool { return out.Routes[i].Name < out.Routes[j].Name })
 	for name, pd := range providers {
 		if name == provider.ReservedName || pd == nil {
 			continue
@@ -150,36 +124,4 @@ func collectStatus(proxies map[string]C.Proxy, providers map[string]P.ProxyProvi
 		return a.Name < b.Name
 	})
 	return out
-}
-
-func routeOf(p C.Proxy, proxies map[string]C.Proxy) (RouteStatus, bool) {
-	if p == nil || p.Type() != C.Fallback {
-		return RouteStatus{}, false
-	}
-	raw, err := p.MarshalJSON()
-	if err != nil {
-		return RouteStatus{}, false
-	}
-	var group struct {
-		Now     string   `json:"now"`
-		All     []string `json:"all"`
-		TestURL string   `json:"testUrl"`
-	}
-	if json.Unmarshal(raw, &group) != nil || len(group.All) == 0 {
-		return RouteStatus{}, false
-	}
-	r := RouteStatus{Name: p.Name(), Now: group.Now, Checked: true, testURL: group.TestURL}
-	for _, name := range group.All {
-		m := proxies[name]
-		if m == nil || m.Type() != C.Desync {
-			return RouteStatus{}, false
-		}
-		if len(m.ExtraDelayHistories()[group.TestURL].History) == 0 {
-			r.Checked = false
-		} else if m.AliveForTestUrl(group.TestURL) {
-			r.Working = true
-			r.alive = append(r.alive, name)
-		}
-	}
-	return r, true
 }

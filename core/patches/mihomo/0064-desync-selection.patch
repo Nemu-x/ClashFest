@@ -1,0 +1,773 @@
+ClashFest core patch 0064: what automatic desync selection needs of the core.
+Own code; the selection itself is in the app (cfa/native/desync).
+
+- adapter: a transfer test can dial a given address, send a ClientHello of one
+  segment (without the post-quantum key share), return the start of the body
+  and open a WebSocket up to the server's first message;
+- desync outbound: the app may choose among the addresses DNS gave, and reads
+  how often applications dialed;
+- select group: the selected name is read and written atomically.
+
+diff --git a/adapter/outbound/desync.go b/adapter/outbound/desync.go
+index dcff63a8..e19a9396 100644
+--- a/adapter/outbound/desync.go
++++ b/adapter/outbound/desync.go
+@@ -206,12 +206,18 @@ type Desync struct {
+ 	// lastFakeTTL is the TTL of the latest fake, with desyncAutoTTLFlag when
+ 	// auto-ttl derived it; 0 until a fake was sent.
+ 	lastFakeTTL atomic.Int32
++	// steer and dials serve automatic strategy selection (desync_steer.go).
++	steer atomic.Pointer[DesyncSteer]
++	dials atomic.Uint64
+ }
+ 
+ const desyncAutoTTLFlag = 1 << 8
+ 
+ // DialContext implements C.ProxyAdapter
+ func (d *Desync) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
++	if metadata.Type != C.INNER {
++		d.dials.Add(1)
++	}
+ 	tcpOpts := d.strategy.Options(metadata)
+ 	var extra []dialer.Option
+ 	autoTTL := tcpOpts.Fake != nil && tcpOpts.Fake.AutoTTL != nil
+@@ -694,11 +700,13 @@ func newDesync(option DesyncOption, caps desync.Capabilities) (*Desync, error) {
+ 			direct.desyncBindings = newDesyncBindingPool()
+ 		}
+ 	}
+-	return &Desync{
++	d := &Desync{
+ 		Direct:   direct,
+ 		strategy: staticDesyncStrategy{tcp},
+ 		tcp:      tcp,
+-	}, nil
++	}
++	direct.wrapResolver = d.wrap
++	return d, nil
+ }
+ 
+ // desyncConn is the transformed side of a desync TCP connection.
+diff --git a/adapter/outbound/desync_steer.go b/adapter/outbound/desync_steer.go
+new file mode 100644
+index 00000000..77ae4def
+--- /dev/null
++++ b/adapter/outbound/desync_steer.go
+@@ -0,0 +1,111 @@
++package outbound
++
++// ClashFest core patch 0064: what automatic strategy selection needs from a
++// desync outbound (the selection itself lives in the app's native module).
++//
++// Some networks stop a connection after the first kilobytes for some of a
++// service's addresses and not for others, whatever the strategy. A dial takes
++// the addresses in the order DNS gives them, so the same strategy works on one
++// connection and freezes on the next. DesyncSteer lets the host narrow the
++// answer of a TCP dial to the addresses it has seen carrying data. It never
++// sees a literal address or one from hosts, and an answer it empties is used
++// as it was.
++
++import (
++	"context"
++	"net/netip"
++
++	"github.com/metacubex/mihomo/component/resolver"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// DesyncSteer returns the addresses to dial for host out of a DNS answer. It
++// is called on every dial and must not block or modify ips.
++type DesyncSteer func(host string, ips []netip.Addr) []netip.Addr
++
++// SetSteer installs steer for connections opened from now on; nil removes it.
++func (d *Desync) SetSteer(steer DesyncSteer) {
++	if steer == nil {
++		d.steer.Store(nil)
++		return
++	}
++	d.steer.Store(&steer)
++}
++
++// Dials counts the TCP connections opened for applications.
++func (d *Desync) Dials() uint64 { return d.dials.Load() }
++
++// StrategyKey identifies the TCP transformation this outbound applies.
++func (d *Desync) StrategyKey() string { return d.tcp.Key() }
++
++// LookupTCP resolves host as a TCP dial of this outbound does, not steered.
++func (d *Desync) LookupTCP(ctx context.Context, host string) ([]netip.Addr, error) {
++	ips, err := d.lookupTCP(ctx, host, resolver.DirectHostResolver)
++	if d.shouldFallbackDesyncDNS(ctx, err) {
++		ips, err = d.lookupTCP(ctx, host, resolver.DefaultResolver)
++	}
++	return ips, err
++}
++
++func (d *Desync) lookupTCP(ctx context.Context, host string, r resolver.Resolver) ([]netip.Addr, error) {
++	switch d.prefer {
++	case C.IPv4Only:
++		return resolver.LookupIPv4WithResolver(ctx, host, r)
++	case C.IPv6Only:
++		return resolver.LookupIPv6WithResolver(ctx, host, r)
++	default:
++		return resolver.LookupIPWithResolver(ctx, host, r)
++	}
++}
++
++// wrap is Direct.wrapResolver of a desync outbound.
++func (d *Desync) wrap(r resolver.Resolver) resolver.Resolver {
++	steer := d.steer.Load()
++	if steer == nil {
++		return r
++	}
++	if r == nil { // no DNS in the config: what the dialer would use
++		r = resolver.SystemResolver
++	}
++	return steeredResolver{Resolver: r, steer: *steer}
++}
++
++type steeredResolver struct {
++	resolver.Resolver
++	steer DesyncSteer
++}
++
++func (s steeredResolver) pick(host string, ips []netip.Addr, err error) ([]netip.Addr, error) {
++	if err != nil || len(ips) == 0 {
++		return ips, err
++	}
++	if picked := s.steer(host, ips); len(picked) > 0 {
++		return picked, nil
++	}
++	return ips, nil
++}
++
++func (s steeredResolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, error) {
++	ips, err := s.Resolver.LookupIP(ctx, host)
++	return s.pick(host, ips, err)
++}
++
++func (s steeredResolver) LookupIPv4(ctx context.Context, host string) ([]netip.Addr, error) {
++	ips, err := s.Resolver.LookupIPv4(ctx, host)
++	return s.pick(host, ips, err)
++}
++
++func (s steeredResolver) LookupIPv6(ctx context.Context, host string) ([]netip.Addr, error) {
++	ips, err := s.Resolver.LookupIPv6(ctx, host)
++	return s.pick(host, ips, err)
++}
++
++// AsDesync is the desync outbound behind an adapter of a parsed config, which
++// the parser wraps for its lifetime.
++func AsDesync(a C.ProxyAdapter) (*Desync, bool) {
++	if p, ok := a.(*autoCloseProxyAdapter); ok {
++		a = p.ProxyAdapter
++	}
++	d, ok := a.(*Desync)
++	return d, ok
++}
+diff --git a/adapter/outbound/desync_steer_test.go b/adapter/outbound/desync_steer_test.go
+new file mode 100644
+index 00000000..340fe6f2
+--- /dev/null
++++ b/adapter/outbound/desync_steer_test.go
+@@ -0,0 +1,112 @@
++package outbound
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/component/resolver"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++type steerDNS struct {
++	resolver.Resolver
++	ips []netip.Addr
++}
++
++func (r *steerDNS) Invalid() bool { return true }
++func (r *steerDNS) LookupIP(context.Context, string) ([]netip.Addr, error) {
++	return append([]netip.Addr(nil), r.ips...), nil
++}
++func (r *steerDNS) LookupIPv4(ctx context.Context, host string) ([]netip.Addr, error) {
++	return r.LookupIP(ctx, host)
++}
++func (r *steerDNS) LookupIPv6(ctx context.Context, host string) ([]netip.Addr, error) {
++	return r.LookupIP(ctx, host)
++}
++
++// Two listeners on one port: DNS answers with both addresses, and only the
++// steering decides which one is dialed.
++func TestDesyncSteerChoosesTheAddress(t *testing.T) {
++	first, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer first.Close()
++	_, port, _ := net.SplitHostPort(first.Addr().String())
++	second, err := net.Listen("tcp4", "127.0.0.2:"+port)
++	if err != nil {
++		t.Skip("no second loopback address:", err)
++	}
++	defer second.Close()
++
++	one, two := netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")
++	oldDirect, oldDisabled := resolver.DirectHostResolver, resolver.DisableIPv6
++	resolver.DirectHostResolver, resolver.DisableIPv6 = &steerDNS{ips: []netip.Addr{one, two}}, true
++	t.Cleanup(func() { resolver.DirectHostResolver, resolver.DisableIPv6 = oldDirect, oldDisabled })
++
++	d, err := NewDesync(DesyncOption{Name: "steer", TLSRec: "1+s"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	dial := func(kind C.Type) string {
++		t.Helper()
++		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++		defer cancel()
++		m := &C.Metadata{NetWork: C.TCP, Type: kind, Host: "svc.example"}
++		if err := m.SetRemoteAddress("svc.example:" + port); err != nil {
++			t.Fatal(err)
++		}
++		c, err := d.DialContext(ctx, m)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer c.Close()
++		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
++		return host
++	}
++
++	if got := dial(C.TUN); got != "127.0.0.1" {
++		t.Fatalf("not steered: dialed %s", got)
++	}
++	d.SetSteer(func(host string, ips []netip.Addr) []netip.Addr {
++		if host != "svc.example" || len(ips) != 2 {
++			t.Errorf("steer(%q, %v)", host, ips)
++		}
++		return []netip.Addr{two}
++	})
++	if got := dial(C.TUN); got != "127.0.0.2" {
++		t.Fatalf("steered: dialed %s", got)
++	}
++	if ips, err := d.LookupTCP(context.Background(), "svc.example"); err != nil || len(ips) != 2 {
++		t.Fatalf("LookupTCP is steered: %v %v", ips, err)
++	}
++	// Nothing left means the answer is used as it was.
++	d.SetSteer(func(string, []netip.Addr) []netip.Addr { return nil })
++	if got := dial(C.TUN); got != "127.0.0.1" {
++		t.Fatalf("empty choice: dialed %s", got)
++	}
++	d.SetSteer(nil)
++	if got := dial(C.INNER); got != "127.0.0.1" {
++		t.Fatalf("steering removed: dialed %s", got)
++	}
++	if got := d.Dials(); got != 3 {
++		t.Fatalf("%d application dials counted, want 3 (the core's own are not)", got)
++	}
++}
++
++func TestDesyncStrategyKeyFollowsTheOptions(t *testing.T) {
++	key := func(o DesyncOption) string {
++		d, err := NewDesync(o)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return d.StrategyKey()
++	}
++	a := key(DesyncOption{Name: "a", TLSRec: "1+s"})
++	if a != key(DesyncOption{Name: "b", TLSRec: "1+s"}) || a == key(DesyncOption{Name: "a", TLSRec: "1+s", Split: "20+s"}) {
++		t.Fatal("the key must depend on the transformation only")
++	}
++}
+diff --git a/adapter/outbound/direct.go b/adapter/outbound/direct.go
+index 89974ab6..2c8de2e0 100644
+--- a/adapter/outbound/direct.go
++++ b/adapter/outbound/direct.go
+@@ -28,6 +28,8 @@ type Direct struct {
+ 	desyncActivity     *directUDPActivity
+ 	desyncBindings     *desyncBindingPool
+ 	desyncRejectQUIC   bool
++	// wrapResolver chooses among the addresses of a TCP dial (patch 0064).
++	wrapResolver func(resolver.Resolver) resolver.Resolver
+ }
+ 
+ type DirectOption struct {
+@@ -58,11 +60,15 @@ func (d *Direct) dialTCP(ctx context.Context, metadata *C.Metadata, extra ...dia
+ 		return nil, err
+ 	}
+ 	opts := append(d.DialOptions(), extra...)
+-	opts = append(opts, dialer.WithResolver(resolver.DirectHostResolver))
++	wrap := d.wrapResolver
++	if wrap == nil {
++		wrap = func(r resolver.Resolver) resolver.Resolver { return r }
++	}
++	opts = append(opts, dialer.WithResolver(wrap(resolver.DirectHostResolver)))
+ 	c, err := dialer.DialContext(ctx, "tcp", metadata.RemoteAddress(), opts...)
+ 	if d.shouldFallbackDesyncDNS(ctx, err) {
+ 		directErr := err
+-		opts = append(append(d.DialOptions(), extra...), dialer.WithResolver(resolver.DefaultResolver))
++		opts = append(append(d.DialOptions(), extra...), dialer.WithResolver(wrap(resolver.DefaultResolver)))
+ 		c, err = dialer.DialContext(ctx, "tcp", metadata.RemoteAddress(), opts...)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("desync profile DNS fallback failed (direct DNS: %v): %w", directErr, err)
+diff --git a/adapter/outboundgroup/selector.go b/adapter/outboundgroup/selector.go
+index 2fea7503..50d1996e 100644
+--- a/adapter/outboundgroup/selector.go
++++ b/adapter/outboundgroup/selector.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 
++	"github.com/metacubex/mihomo/common/atomic"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	P "github.com/metacubex/mihomo/constant/provider"
+ )
+@@ -16,7 +17,7 @@ type SelectorOption struct {
+ type Selector struct {
+ 	*GroupBase
+ 	disableUDP bool
+-	selected   string
++	selected   atomic.TypedValue[string] // set while connections read it (ClashFest patch 0064)
+ 	testUrl    string
+ }
+ 
+@@ -83,7 +84,7 @@ func (s *Selector) Now() string {
+ func (s *Selector) Set(name string) error {
+ 	for _, proxy := range s.GetProxies(false) {
+ 		if proxy.Name() == name {
+-			s.selected = name
++			s.selected.Store(name)
+ 			return nil
+ 		}
+ 	}
+@@ -92,7 +93,7 @@ func (s *Selector) Set(name string) error {
+ }
+ 
+ func (s *Selector) ForceSet(name string) {
+-	s.selected = name
++	s.selected.Store(name)
+ }
+ 
+ // Unwrap implements C.ProxyAdapter
+@@ -102,8 +103,9 @@ func (s *Selector) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
+ 
+ func (s *Selector) selectedProxy(touch bool) C.Proxy {
+ 	proxies := s.GetProxies(touch)
++	selected := s.selected.Load()
+ 	for _, proxy := range proxies {
+-		if proxy.Name() == s.selected {
++		if proxy.Name() == selected {
+ 			return proxy
+ 		}
+ 	}
+@@ -134,7 +136,7 @@ func NewSelector(option GroupCommonOption, selectorOption SelectorOption, emptyF
+ 			EmptyFallback:  emptyFallback,
+ 			Providers:      providers,
+ 		}),
+-		selected:   selectorOption.DefaultSelected,
++		selected:   atomic.NewTypedValue(selectorOption.DefaultSelected),
+ 		disableUDP: option.DisableUDP,
+ 		testUrl:    option.URL,
+ 	}, nil
+diff --git a/adapter/transfer.go b/adapter/transfer.go
+index 07fa8336..057d19f7 100644
+--- a/adapter/transfer.go
++++ b/adapter/transfer.go
+@@ -11,6 +11,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"net"
++	"net/netip"
+ 	"net/url"
+ 	"sync/atomic"
+ 	"time"
+@@ -19,6 +20,7 @@ import (
+ 	"github.com/metacubex/mihomo/common/utils"
+ 	"github.com/metacubex/mihomo/component/ca"
+ 	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/tls"
+ )
+ 
+ const (
+@@ -41,6 +43,36 @@ type TransferResult struct {
+ 	Bytes    int64  `json:"bytes"`
+ 	Status   int    `json:"status"`
+ 	Protocol string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
++	// Connected: the outbound opened the connection, whatever came of it.
++	Connected bool `json:"-"`
++	// Body is what TransferOptions.Keep or WebSocket asked for.
++	Body []byte `json:"-"`
++}
++
++// TransferOptions are the parameters of a transfer test beyond its target.
++type TransferOptions struct {
++	Expected utils.IntRanges[uint16]
++	MinBytes int64
++	MaxBytes int64
++	Stall    time.Duration
++
++	// Address, when valid, is dialed instead of the target's host. The host
++	// stays the TLS server name, and the certificate is verified against it.
++	Address netip.Addr
++	// ClassicHello leaves the post-quantum key share out, so that the
++	// ClientHello fits one TCP segment. Go's own is larger than a segment and
++	// gets through filters that stop the smaller one of many Android apps, so
++	// a test with it alone says little about them (ClashFest patch 0064).
++	ClassicHello bool
++	// Inner marks the connection as the core's own.
++	Inner bool
++	// Keep is how much of the body the result carries.
++	Keep int
++	// WebSocket opens a WebSocket at the target instead of reading a body: the
++	// server has to accept the upgrade and send a first message, of which the
++	// result carries the payload. Expected, MinBytes, MaxBytes and Keep are not
++	// used.
++	WebSocket bool
+ }
+ 
+ // TransferError is a test that failed after the response headers; Bytes is how
+@@ -63,7 +95,14 @@ var (
+ // ProxyTransfer runs one transfer test through p. The certificate is verified
+ // against the system roots for the URL's host, redirects are not followed.
+ func ProxyTransfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected utils.IntRanges[uint16], minBytes, maxBytes int64, stall time.Duration) (TransferResult, error) {
+-	var out TransferResult
++	return ProxyTransferWith(ctx, p, target, TransferOptions{Expected: expected, MinBytes: minBytes, MaxBytes: maxBytes, Stall: stall})
++}
++
++// ProxyTransferWith is ProxyTransfer with every option.
++func ProxyTransferWith(ctx context.Context, p C.ProxyAdapter, target *url.URL, o TransferOptions) (out TransferResult, err error) {
++	expected, minBytes, maxBytes, stall := o.Expected, o.MinBytes, o.MaxBytes, o.Stall
++	var connected atomic.Bool
++	defer func() { out.Connected = connected.Load() }()
+ 	port := target.Port()
+ 	if port == "" {
+ 		port = "443"
+@@ -72,10 +111,29 @@ func ProxyTransfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expec
+ 	if err := metadata.SetRemoteAddress(net.JoinHostPort(target.Hostname(), port)); err != nil {
+ 		return out, err
+ 	}
++	if o.Address.IsValid() {
++		metadata.Host, metadata.DstIP = "", o.Address
++	}
++	if o.Inner {
++		metadata.Type = C.INNER
++	}
+ 	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
+ 	if err != nil {
+ 		return out, err
+ 	}
++	if o.ClassicHello {
++		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519, tls.CurveP256}
++	}
++	if o.WebSocket {
++		return transferWebSocket(ctx, target, stall, tlsConfig, func(ctx context.Context) (net.Conn, error) {
++			m := metadata
++			c, err := p.DialContext(ctx, &m)
++			if err == nil {
++				connected.Store(true)
++			}
++			return c, err
++		})
++	}
+ 	window := int64(transferMinWindow)
+ 	if maxBytes > window {
+ 		window = maxBytes
+@@ -83,7 +141,11 @@ func ProxyTransfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expec
+ 	transport := &http.Transport{
+ 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+ 			m := metadata
+-			return p.DialContext(ctx, &m)
++			c, err := p.DialContext(ctx, &m)
++			if err == nil {
++				connected.Store(true)
++			}
++			return c, err
+ 		},
+ 		TLSClientConfig:     tlsConfig,
+ 		ForceAttemptHTTP2:   true, // ALPN h2, http/1.1
+@@ -131,6 +193,12 @@ func ProxyTransfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expec
+ 		n, readErr := resp.Body.Read(chunk)
+ 		if n > 0 {
+ 			out.Bytes += int64(n)
++			if room := o.Keep - len(out.Body); room > 0 {
++				if room > n {
++					room = n
++				}
++				out.Body = append(out.Body, chunk[:room]...)
++			}
+ 			watchdog.Reset(stall)
+ 		}
+ 		if readErr == io.EOF {
+diff --git a/adapter/transfer_websocket.go b/adapter/transfer_websocket.go
+new file mode 100644
+index 00000000..97995b69
+--- /dev/null
++++ b/adapter/transfer_websocket.go
+@@ -0,0 +1,74 @@
++package adapter
++
++// ClashFest core patch 0064: a transfer test for services whose content comes
++// over a WebSocket. An HTTP answer of the same host says nothing about it: the
++// upgrade and the server's first message have to arrive.
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/url"
++	"time"
++
++	"github.com/gobwas/ws"
++	"github.com/metacubex/mihomo/common/contextutils"
++	"github.com/metacubex/tls"
++)
++
++// transferMaxMessage bounds the first message.
++const transferMaxMessage = 64 << 10
++
++func transferWebSocket(ctx context.Context, target *url.URL, stall time.Duration, tlsConfig *tls.Config, dial func(context.Context) (net.Conn, error)) (out TransferResult, err error) {
++	start := time.Now()
++	conn, err := dial(ctx)
++	if err != nil {
++		return out, err
++	}
++	defer conn.Close()
++	// Closing is what ends reads and writes the context does not reach.
++	defer contextutils.AfterFunc(ctx, func() { _ = conn.Close() })()
++
++	tlsConfig = tlsConfig.Clone()
++	tlsConfig.ServerName = target.Hostname()
++	tlsConfig.NextProtos = []string{"http/1.1"}
++	secured := tls.Client(conn, tlsConfig)
++	if err := secured.HandshakeContext(ctx); err != nil {
++		return out, err
++	}
++	u := *target
++	u.Scheme = "wss"
++	// Upgrade checks the status and Sec-WebSocket-Accept.
++	buffered, _, err := (ws.Dialer{}).Upgrade(secured, &u)
++	if err != nil {
++		var status ws.StatusError
++		if errors.As(err, &status) {
++			out.Status = int(status)
++		}
++		return out, err
++	}
++	out.Delay, out.Status, out.Protocol = transferMS(time.Since(start)), 101, "WebSocket"
++	reader := io.Reader(secured)
++	if buffered != nil { // the message came with the answer
++		defer ws.PutReader(buffered)
++		reader = buffered
++	}
++	_ = conn.SetReadDeadline(time.Now().Add(stall))
++	header, err := ws.ReadHeader(reader)
++	if err != nil {
++		return out, &TransferError{fmt.Errorf("%w before the first message: %w", ErrTransferStalled, err), 0}
++	}
++	if !header.OpCode.IsData() || !header.Fin || header.Length > transferMaxMessage {
++		return out, fmt.Errorf("the first WebSocket frame is not a short message (opcode %d, %d bytes)", header.OpCode, header.Length)
++	}
++	message := make([]byte, header.Length)
++	n, err := io.ReadFull(reader, message)
++	out.Bytes = int64(n)
++	if err != nil {
++		return out, &TransferError{fmt.Errorf("%w after %d bytes: %w", ErrTransferStalled, n, err), out.Bytes}
++	}
++	out.Body, out.Elapsed = message, transferMS(time.Since(start))
++	return out, nil
++}
+diff --git a/hub/route/proxy_transfer_options_test.go b/hub/route/proxy_transfer_options_test.go
+new file mode 100644
+index 00000000..fee19009
+--- /dev/null
++++ b/hub/route/proxy_transfer_options_test.go
+@@ -0,0 +1,184 @@
++package route
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"errors"
++	"math/big"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/netip"
++	"net/url"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/gobwas/ws"
++	"github.com/gobwas/ws/wsutil"
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/component/ca"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// helloProxy records the metadata of the dial and the size of the first write,
++// the ClientHello.
++type helloProxy struct {
++	*reserveTestProxy
++	meta  C.Metadata
++	hello atomic.Int64
++}
++
++type helloConn struct {
++	net.Conn
++	size *atomic.Int64
++}
++
++func (c *helloConn) Write(b []byte) (int, error) {
++	c.size.CompareAndSwap(0, int64(len(b)))
++	return c.Conn.Write(b)
++}
++
++func (p *helloProxy) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
++	p.meta = *m
++	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", p.address)
++	if err != nil {
++		return nil, err
++	}
++	return outbound.NewConn(&helloConn{c, &p.hello}, p), nil
++}
++
++func TestProxyTransferWithClassicHelloAndAddress(t *testing.T) {
++	base, done := transferServer(t, 200, 72<<10, 0)
++	defer done()
++	target, _ := url.Parse("https://discord.com/login")
++	run := func(o adapter.TransferOptions) (*helloProxy, adapter.TransferResult, error) {
++		p := &helloProxy{reserveTestProxy: base}
++		o.MinBytes, o.MaxBytes, o.Stall = 32<<10, 32<<10, time.Second
++		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		out, err := adapter.ProxyTransferWith(ctx, p, target, o)
++		return p, out, err
++	}
++
++	p, out, err := run(adapter.TransferOptions{})
++	if err != nil || !out.Connected || p.meta.Host != "discord.com" {
++		t.Fatalf("plain: %+v %v %+v", out, err, p.meta)
++	}
++	// Larger than a TCP segment: such a hello says nothing about a small one.
++	if p.hello.Load() < 1300 {
++		t.Fatalf("the default ClientHello is %d bytes", p.hello.Load())
++	}
++
++	addr := netip.MustParseAddr("192.0.2.7")
++	p, out, err = run(adapter.TransferOptions{ClassicHello: true, Address: addr, Inner: true})
++	if err != nil || out.Bytes != 32<<10 {
++		t.Fatalf("classic: %+v %v", out, err)
++	}
++	if p.hello.Load() == 0 || p.hello.Load() > 600 {
++		t.Fatalf("the classic ClientHello is %d bytes", p.hello.Load())
++	}
++	if p.meta.Host != "" || p.meta.DstIP != addr || p.meta.DstPort != 443 || p.meta.Type != C.INNER {
++		t.Fatalf("dialed %+v", p.meta)
++	}
++}
++
++func TestProxyTransferTellsWhetherItConnected(t *testing.T) {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	closed := ln.Addr().String()
++	ln.Close()
++	target, _ := url.Parse("https://discord.com/login")
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	out, err := adapter.ProxyTransferWith(ctx, &reserveTestProxy{name: "x", address: closed}, target, adapter.TransferOptions{MaxBytes: 1, Stall: time.Second})
++	if err == nil || out.Connected {
++		t.Fatalf("%+v %v", out, err)
++	}
++}
++
++func TestProxyTransferKeepsTheStartOfTheBody(t *testing.T) {
++	base, done := transferServer(t, 200, 72<<10, 0)
++	defer done()
++	target, _ := url.Parse("https://discord.com/login")
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	out, err := adapter.ProxyTransferWith(ctx, base, target, adapter.TransferOptions{MaxBytes: 64 << 10, Stall: time.Second, Keep: 10})
++	if err != nil || string(out.Body) != "xxxxxxxxxx" {
++		t.Fatalf("%q %v", out.Body, err)
++	}
++}
++
++func TestProxyTransferOverAWebSocket(t *testing.T) {
++	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	cert := &x509.Certificate{SerialNumber: big.NewInt(64), Subject: pkix.Name{CommonName: "local-websocket-test"}, DNSNames: []string{"gateway.discord.gg"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
++	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = ca.AddCertificate(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))); err != nil {
++		t.Fatal(err)
++	}
++	defer ca.ResetCertificate()
++
++	mode, release := "", make(chan struct{})
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch mode {
++		case "page":
++			_, _ = w.Write([]byte("not a websocket"))
++			return
++		case "accept": // 101 from something that does not speak the protocol
++			w.Header().Set("Upgrade", "websocket")
++			w.Header().Set("Connection", "Upgrade")
++			w.Header().Set("Sec-WebSocket-Accept", "bm90IHRoZSByaWdodCBvbmU=")
++			w.WriteHeader(http.StatusSwitchingProtocols)
++			return
++		}
++		conn, _, _, err := ws.UpgradeHTTP(r, w)
++		if err != nil {
++			return
++		}
++		defer conn.Close()
++		if mode != "silent" {
++			_ = wsutil.WriteServerText(conn, []byte(`{"op":10}`+r.URL.RawQuery))
++		}
++		<-release
++	}))
++	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
++	server.StartTLS()
++	defer server.Close()
++	defer close(release)
++
++	target, _ := url.Parse("https://gateway.discord.gg/?v=10")
++	run := func(m string) (adapter.TransferResult, error) {
++		mode = m
++		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		return adapter.ProxyTransferWith(ctx, &reserveTestProxy{name: "x", address: server.Listener.Addr().String()}, target,
++			adapter.TransferOptions{WebSocket: true, ClassicHello: true, Stall: 200 * time.Millisecond})
++	}
++	out, err := run("hello")
++	if err != nil || out.Status != 101 || !out.Connected || string(out.Body) != `{"op":10}v=10` {
++		t.Fatalf("%+v %q %v", out, out.Body, err)
++	}
++	if out, err = run("page"); err == nil || out.Status != 200 {
++		t.Fatalf("a page: %+v %v", out, err)
++	}
++	if out, err = run("accept"); err == nil || !strings.Contains(err.Error(), "Accept") && !strings.Contains(err.Error(), "accept") {
++		t.Fatalf("a wrong accept key: %+v %v", out, err)
++	}
++	var te *adapter.TransferError
++	if out, err = run("silent"); !errors.As(err, &te) || !errors.Is(err, adapter.ErrTransferStalled) {
++		t.Fatalf("no first message: %+v %v", out, err)
++	}
++}

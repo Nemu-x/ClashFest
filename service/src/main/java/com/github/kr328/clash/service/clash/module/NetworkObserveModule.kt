@@ -247,6 +247,23 @@ class NetworkObserveModule(service: Service) : Module<Network?>(service) {
             curDnsList = dnsList
             Clash.notifyDnsChanged(dnsList)
         }
+        notifyNetworkChange(network)
+    }
+
+    @Volatile
+    private var curNetworkKey: String? = null
+
+    /** Tells the core which network it is on: a desync strategy found on one says nothing about another. */
+    private fun notifyNetworkChange(network: Network?) {
+        val key = network?.let {
+            NetworkKey.of(
+                capabilities = networkInfos[it]?.capabilities ?: connectivity.getNetworkCapabilities(it),
+                link = connectivity.getLinkProperties(it),
+            )
+        }.orEmpty()
+        if (key == curNetworkKey) return
+        curNetworkKey = key
+        Clash.notifyNetworkChanged(key)
     }
 
     private val moduleStartedAt = SystemClock.elapsedRealtime()

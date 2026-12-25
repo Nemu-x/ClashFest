@@ -135,9 +135,14 @@ sealed class DesyncRuntimeSummary {
 
     /**
      * Running with [routes] routes (one per service, plus one for custom domains); [needsVpn] are the
-     * routes of automatic selection whose candidates were all checked and none got through.
+     * routes of automatic selection where no strategy gets through, [partial] those where the best
+     * one carries only part of the service.
      */
-    data class Active(val routes: Int, val needsVpn: List<String> = emptyList()) : DesyncRuntimeSummary()
+    data class Active(
+        val routes: Int,
+        val needsVpn: List<String> = emptyList(),
+        val partial: List<String> = emptyList(),
+    ) : DesyncRuntimeSummary()
 
     companion object {
         fun of(running: Boolean, status: DesyncStatus?): DesyncRuntimeSummary = when {
@@ -145,7 +150,8 @@ sealed class DesyncRuntimeSummary {
             status == null || status.proxies.isEmpty() -> NotLoaded
             else -> Active(
                 routes = status.routes.size.takeIf { it > 0 } ?: status.proxies.size,
-                needsVpn = status.routes.filter { it.checked && !it.working }.map { it.name },
+                needsVpn = status.routes.filter { it.checked && !it.working && !it.partial }.map { it.name },
+                partial = status.routes.filter { it.checked && !it.working && it.partial }.map { it.name },
             )
         }
     }
