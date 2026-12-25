@@ -233,6 +233,8 @@ val goTestNativeSnapshot by tasks.registering(Exec::class) {
         "github.com/metacubex/mihomo/transport/xhttp",
         "github.com/metacubex/mihomo/transport/gun",
         "github.com/metacubex/mihomo/transport/jls",
+        "github.com/metacubex/mihomo/transport/sudoku/tsudoku",
+        "github.com/metacubex/mihomo/transport/sudoku/tsudoku/httpht",
         "github.com/metacubex/mihomo/transport/vmess",
         "github.com/metacubex/mihomo/transport/finalmask",
         "github.com/metacubex/mihomo/transport/finalmask/custom",

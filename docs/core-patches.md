@@ -1282,6 +1282,20 @@ Only profiles with such a listener use the code; options and behaviour stay the 
 Origin: getmikan/Citrus#254 (Nemu-x), unchanged. Tests: `listener/shadowsocks`, `listener/tunnel`; the race itself
 shows only with `-race`. Delete when upstream has the change.
 
+### 0070 Sudoku v2 HTTP mask: no silent connections
+
+Over plain HTTP the mask could lose a carried connection with all its streams. The client sometimes opened a
+connection and then sent the request over another one that had just become free. The server takes a client that is
+silent for a second for a probe and hangs up, and a push sent at that moment cannot be repeated. The client now dials
+when the first bytes are written. The server looks once more, for at most 50 ms, at what arrived in time while it was
+too busy to read. HTTPS, HTTP/3, options, defaults and the wire format are unchanged, and either side helps alone.
+
+Measured in Citrus with its `Concurrent` test, 2,000 runs under `-race` and load: 12 failures instead of 107. Without
+`-race` the old code did not fail in 24,000 runs, so this is rare in practice.
+
+Origin: getmikan/Citrus#255 (Nemu-x), unchanged. Tests: `transport/sudoku/tsudoku` and its `httpht`. Delete when
+upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
