@@ -11,6 +11,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.github.kr328.clash.core.model.ConnectionTracker
+import com.github.kr328.clash.core.model.FailedConnection
 import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.util.diffWith
 import com.github.kr328.clash.design.util.layoutInflater
@@ -47,6 +48,9 @@ class ConnectionsAdapter(
     )
 
     private var rows: List<ConnectionTracker> = emptyList()
+
+    /** Set for rows of connections that were never opened, by [ConnectionTracker.id]. */
+    private var failures: Map<String, FailedConnection> = emptyMap()
     private val expandedIds = linkedSetOf<String>()
     // Bounded cache: app icons (Drawable) are heavy; an unbounded LinkedHashMap could
     // hold thousands of entries on long sessions with many unique processes/UIDs.
@@ -58,11 +62,17 @@ class ConnectionsAdapter(
     private var ioScope: CoroutineScope? = null
     private var mainScope: CoroutineScope? = null
 
-    fun submit(items: List<ConnectionTracker>) {
+    fun submit(items: List<ConnectionTracker>, failed: Map<String, FailedConnection> = emptyMap()) {
         expandedIds.retainAll(items.mapTo(mutableSetOf(), ConnectionTracker::id))
+        val before = failures
         val diff = rows.diffWith(items, id = ConnectionTracker::id)
         rows = items
+        failures = failed
         diff.dispatchUpdatesTo(this)
+        // The error and the count are not part of the row the diff compares.
+        items.forEachIndexed { index, item ->
+            if (before[item.id] != failed[item.id]) notifyItemChanged(index)
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -99,17 +109,24 @@ class ConnectionsAdapter(
             m?.network?.takeIf { it.isNotBlank() }?.let { add(it.uppercase()) }
         }.joinToString(" · ").ifBlank { "—" }
 
+        val failure = failures[c.id]
         val chain = formatChainLine(c)
-        holder.route.text = if (chain == null) {
+        holder.route.text = if (failure != null) {
+            failure.error.ifBlank { "—" }
+        } else if (chain == null) {
             ctx.getString(R.string.connections_chain_label, "—")
         } else {
             ctx.getString(R.string.connections_chain_label, chain)
         }
 
         holder.network.text = m?.network?.uppercase().orEmpty().ifBlank { "—" }
-        holder.meta.text = buildString {
-            append("↑").append(c.upload.toBytesString())
-            append(" · ↓").append(c.download.toBytesString())
+        holder.meta.text = if (failure != null) {
+            ctx.resources.getQuantityString(R.plurals.connections_failed_attempts, failure.count, failure.count)
+        } else {
+            buildString {
+                append("↑").append(c.upload.toBytesString())
+                append(" · ↓").append(c.download.toBytesString())
+            }
         }
         val ruleLine = listOfNotNull(
             c.rule.takeIf { it.isNotBlank() },
@@ -120,7 +137,7 @@ class ConnectionsAdapter(
         val expanded = c.id in expandedIds
         holder.expand.rotation = if (expanded) 180f else 0f
         holder.details.visibility = if (expanded) View.VISIBLE else View.GONE
-        holder.details.text = formatDetails(ctx, c, app)
+        holder.details.text = formatDetails(ctx, c, app, failure)
         holder.root.setOnClickListener {
             if (!expandedIds.add(c.id)) {
                 expandedIds.remove(c.id)
@@ -130,6 +147,7 @@ class ConnectionsAdapter(
                 notifyItemChanged(adapterPosition)
             }
         }
+        holder.close.visibility = if (failure == null) View.VISIBLE else View.GONE
         holder.close.setOnClickListener {
             onClose(c)
         }
@@ -156,7 +174,12 @@ class ConnectionsAdapter(
         }
     }
 
-    private fun formatDetails(context: Context, c: ConnectionTracker, app: AppDisplay): String {
+    private fun formatDetails(
+        context: Context,
+        c: ConnectionTracker,
+        app: AppDisplay,
+        failure: FailedConnection?,
+    ): String {
         val m = c.metadata
         val lines = mutableListOf<String>()
         if (app.known) lines += context.getString(R.string.connections_app_fmt, app.label)
@@ -182,12 +205,17 @@ class ConnectionsAdapter(
             }
         }
         formatChainLine(c)?.let { lines += context.getString(R.string.connections_chain_label, it) }
-        lines += context.getString(
-            R.string.connections_traffic_fmt,
-            c.upload.toBytesString(),
-            c.download.toBytesString(),
-        )
-        if (c.start.isNotBlank()) lines += context.getString(R.string.connections_started_fmt, c.start)
+        if (failure != null) {
+            if (failure.error.isNotBlank()) lines += context.getString(R.string.connections_error_fmt, failure.error)
+            if (c.start.isNotBlank()) lines += context.getString(R.string.connections_last_attempt_fmt, c.start)
+        } else {
+            lines += context.getString(
+                R.string.connections_traffic_fmt,
+                c.upload.toBytesString(),
+                c.download.toBytesString(),
+            )
+            if (c.start.isNotBlank()) lines += context.getString(R.string.connections_started_fmt, c.start)
+        }
         if (c.id.isNotBlank()) lines += context.getString(R.string.connections_id_fmt, c.id)
         return lines.joinToString("\n").ifBlank { "—" }
     }

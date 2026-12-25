@@ -592,6 +592,15 @@ object Clash {
         return Bridge.nativeQueryConnectionsSnapshot()
     }
 
+    /** The last connections that could not be opened, `FailedConnectionsSnapshot` as JSON (core patch 0053). */
+    fun queryFailedConnections(): String {
+        return Bridge.nativeQueryFailedConnections()
+    }
+
+    fun clearFailedConnections() {
+        Bridge.nativeClearFailedConnections()
+    }
+
     fun closeConnection(id: String): Boolean {
         return Bridge.nativeCloseConnection(id)
     }

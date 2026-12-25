@@ -94,6 +94,14 @@ class ClashManager(private val context: Context) : IClashManager,
         return Clash.queryConnectionsSnapshot()
     }
 
+    override fun queryFailedConnections(): String {
+        return Clash.queryFailedConnections()
+    }
+
+    override fun clearFailedConnections() {
+        Clash.clearFailedConnections()
+    }
+
     override fun queryRequestHistory(): String {
         return json.encodeToString<RequestHistorySnapshot>(RequestHistoryRepository.snapshot())
     }

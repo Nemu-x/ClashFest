@@ -11,6 +11,7 @@ import (
 	"cfa/native/tunnel"
 
 	"github.com/metacubex/mihomo/component/powersave"
+	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
 //export queryTunnelState
@@ -229,6 +230,21 @@ func closeConnection(id C.c_string) C.int {
 		return 1
 	}
 	return 0
+}
+
+// queryFailedConnections is the last connections that could not be opened, as JSON
+// (core patch 0053).
+//
+//export queryFailedConnections
+func queryFailedConnections() *C.char {
+	defer guard("queryFailedConnections")()
+	return marshalJson(statistic.DefaultManager.FailedConnections(0))
+}
+
+//export clearFailedConnections
+func clearFailedConnections() {
+	defer guard("clearFailedConnections")()
+	statistic.DefaultManager.ClearFailed()
 }
 
 //export closeAllConnections

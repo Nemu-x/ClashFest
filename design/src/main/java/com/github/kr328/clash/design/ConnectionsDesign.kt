@@ -6,6 +6,8 @@ import android.widget.ArrayAdapter
 import androidx.core.widget.addTextChangedListener
 import com.github.kr328.clash.core.model.ConnectionTracker
 import com.github.kr328.clash.core.model.ConnectionsSnapshot
+import com.github.kr328.clash.core.model.FailedConnection
+import com.github.kr328.clash.core.model.FailedConnectionsSnapshot
 import com.github.kr328.clash.design.adapter.ConnectionsAdapter
 import com.github.kr328.clash.design.databinding.DesignConnectionsBinding
 import com.github.kr328.clash.design.util.layoutInflater
@@ -23,6 +25,9 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
         DIRECT,
         PROXY,
         REJECT,
+
+        /** Not a filter of the live list: the connections that could not be opened. */
+        FAILED,
     }
 
     sealed class Request {
@@ -30,6 +35,8 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
         object OpenRequestHistory : Request()
         data class CloseConnection(val id: String) : Request()
         object CloseAllConnections : Request()
+        object ReloadFailed : Request()
+        object ClearFailed : Request()
     }
 
     private val binding = DesignConnectionsBinding
@@ -41,8 +48,12 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
         }
     }
     private var lastSnapshot: ConnectionsSnapshot = ConnectionsSnapshot()
+    private var lastFailed: FailedConnectionsSnapshot = FailedConnectionsSnapshot()
     private var searchQuery: String = ""
     private var filterMode: FilterMode = FilterMode.ALL
+
+    val showsFailed: Boolean
+        get() = filterMode == FilterMode.FAILED
 
     override val root: View
         get() = binding.root
@@ -58,6 +69,10 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
             requests.trySend(Request.OpenRequestHistory)
         }
         binding.btnConnectionsCloseAll.setOnClickListener {
+            if (showsFailed) {
+                requests.trySend(Request.ClearFailed)
+                return@setOnClickListener
+            }
             MaterialAlertDialogBuilder(context)
                 .setMessage(R.string.connections_close_all_confirm)
                 .setNegativeButton(android.R.string.cancel, null)
@@ -78,6 +93,7 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
             context.getString(R.string.connections_filter_direct),
             context.getString(R.string.connections_filter_proxy),
             context.getString(R.string.connections_filter_reject),
+            context.getString(R.string.connections_filter_failed),
         )
         binding.connectionsFilterDropdown.setAdapter(
             ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, filterLabels),
@@ -85,6 +101,7 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
         binding.connectionsFilterDropdown.setText(filterLabels[filterModes.indexOf(filterMode)], false)
         binding.connectionsFilterDropdown.setOnItemClickListener { _, _, position, _ ->
             filterMode = filterModes.getOrElse(position) { FilterMode.ALL }
+            if (showsFailed) requests.trySend(Request.ReloadFailed)
             applyFilteredList()
         }
         renderSnapshot(ConnectionsSnapshot())
@@ -96,26 +113,49 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
         }
     }
 
+    suspend fun patchFailed(snap: FailedConnectionsSnapshot) {
+        withContext(Dispatchers.Main) {
+            lastFailed = snap
+            if (showsFailed) applyFilteredList()
+        }
+    }
+
     private fun renderSnapshot(snap: ConnectionsSnapshot) {
         lastSnapshot = snap
         binding.connectionsActiveValue.text = snap.connections.size.toString()
         binding.connectionsUploadValue.text = snap.uploadTotal.toBytesString()
         binding.connectionsDownloadValue.text = snap.downloadTotal.toBytesString()
         binding.connectionsMemoryValue.text = snap.memory.toBytesString()
-        binding.btnConnectionsCloseAll.isEnabled = snap.connections.isNotEmpty()
         applyFilteredList()
     }
 
     private fun applyFilteredList() {
         val q = searchQuery.trim().lowercase()
-        val list = lastSnapshot.connections.filter { connection ->
+        val source = if (showsFailed) lastFailed.connections.asReversed().map(::asRow) else lastSnapshot.connections
+        val list = source.filter { connection ->
             matchesFilter(connection) && (q.isEmpty() || matchesQuery(connection, q))
         }
-        adapter.submit(list)
+        adapter.submit(list, if (showsFailed) lastFailed.connections.associateBy { it.id } else emptyMap())
+        binding.btnConnectionsCloseAll.isEnabled = source.isNotEmpty()
+        binding.btnConnectionsCloseAll.setText(
+            if (showsFailed) R.string.connections_failed_clear else R.string.connections_close_all,
+        )
+        binding.connectionsEmptyHint.setText(
+            if (showsFailed) R.string.connections_failed_empty else R.string.connections_empty_state,
+        )
         val empty = list.isEmpty()
         binding.connectionsEmptyHint.visibility = if (empty) View.VISIBLE else View.GONE
         binding.connectionsList.visibility = if (empty) View.GONE else View.VISIBLE
     }
+
+    private fun asRow(failed: FailedConnection) = ConnectionTracker(
+        id = failed.id,
+        start = failed.start,
+        rule = failed.rule,
+        rulePayload = failed.rulePayload,
+        chains = failed.chains,
+        metadata = failed.metadata,
+    )
 
     private fun matchesFilter(c: ConnectionTracker): Boolean {
         val network = c.metadata?.network?.lowercase().orEmpty()
@@ -127,7 +167,7 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
             chain.contains("reject") ||
             providerChain.contains("reject")
         return when (filterMode) {
-            FilterMode.ALL -> true
+            FilterMode.ALL, FilterMode.FAILED -> true
             FilterMode.TCP -> network == "tcp"
             FilterMode.UDP -> network == "udp"
             FilterMode.DIRECT -> direct

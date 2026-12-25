@@ -18,6 +18,26 @@ data class ConnectionsSnapshot(
     val connections: List<ConnectionTracker> = emptyList(),
 )
 
+/** The last connections that could not be opened, oldest first (core patch 0053). */
+@Serializable
+data class FailedConnectionsSnapshot(
+    @SerialName("failedTotal") val total: Long = 0,
+    val connections: List<FailedConnection> = emptyList(),
+)
+
+@Serializable
+data class FailedConnection(
+    val id: String = "",
+    val metadata: ConnectionMetadata? = null,
+    val start: String = "",
+    val chains: List<String> = emptyList(),
+    val rule: String = "",
+    val rulePayload: String = "",
+    val error: String = "",
+    /** Failures in a row to the same destination. */
+    val count: Int = 1,
+)
+
 @Serializable
 data class ConnectionTracker(
     val id: String = "",

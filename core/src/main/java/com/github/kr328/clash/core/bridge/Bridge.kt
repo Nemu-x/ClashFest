@@ -72,6 +72,8 @@ object Bridge {
     external fun nativeApplyConfigScript(yaml: String, script: String, profileName: String): String
     external fun nativeQueryProviders(): String
     external fun nativeQueryConnectionsSnapshot(): String
+    external fun nativeQueryFailedConnections(): String
+    external fun nativeClearFailedConnections()
     external fun nativeCloseConnection(id: String): Boolean
     external fun nativeCloseAllConnections(): Int
     external fun nativeUpdateProvider(

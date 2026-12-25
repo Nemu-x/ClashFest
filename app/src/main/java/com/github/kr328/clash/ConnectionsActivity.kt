@@ -5,6 +5,7 @@ import androidx.core.content.getSystemService
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.core.model.ConnectionsSnapshot
+import com.github.kr328.clash.core.model.FailedConnectionsSnapshot
 import com.github.kr328.clash.design.ConnectionsDesign
 import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.ui.ToastDuration
@@ -25,6 +26,19 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
         val json = Json {
             ignoreUnknownKeys = true
             isLenient = true
+        }
+
+        suspend fun reloadFailed() {
+            val raw = withClash { queryFailedConnections() }
+            val snap = withContext(Dispatchers.Default) {
+                runCatching {
+                    json.decodeFromString(FailedConnectionsSnapshot.serializer(), raw)
+                }.getOrElse {
+                    Log.w("Failed connections decode failed; raw size=${raw.length}", it)
+                    null
+                }
+            }
+            if (snap != null) design.patchFailed(snap)
         }
 
         val refresh = launch {
@@ -48,6 +62,7 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
                     continue
                 }
                 try {
+                    if (design.showsFailed) reloadFailed()
                     val raw = withClash { queryConnectionsSnapshot() }
                     if (raw == lastRawSnapshot) {
                         delay(scaledDelayFor(baseDelayMs, lastConnectionCount))
@@ -107,6 +122,11 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
                                 startActivity(LogcatActivity::class.intent)
                             ConnectionsDesign.Request.OpenRequestHistory ->
                                 startActivity(RequestHistoryActivity::class.intent)
+                            ConnectionsDesign.Request.ReloadFailed -> launch { reloadFailed() }
+                            ConnectionsDesign.Request.ClearFailed -> launch {
+                                withClash { clearFailedConnections() }
+                                reloadFailed()
+                            }
                             is ConnectionsDesign.Request.CloseConnection -> launch {
                                 val closed = withClash { closeConnection(it.id) }
                                 design.showToast(

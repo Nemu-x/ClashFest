@@ -389,6 +389,17 @@
     <string name="connections_filter_direct">Direct</string>
     <string name="connections_filter_proxy">Proxy</string>
     <string name="connections_filter_reject">Блок</string>
+    <string name="connections_filter_failed">Неудачные</string>
+    <string name="connections_failed_empty">Неудачных соединений нет. Соединение попадает сюда, если до сервера или прокси не удалось достучаться.</string>
+    <string name="connections_failed_clear">Очистить</string>
+    <string name="connections_error_fmt">Ошибка: %1$s</string>
+    <string name="connections_last_attempt_fmt">Последняя попытка: %1$s</string>
+    <plurals name="connections_failed_attempts">
+        <item quantity="one">%d попытка</item>
+        <item quantity="few">%d попытки</item>
+        <item quantity="many">%d попыток</item>
+        <item quantity="other">%d попытки</item>
+    </plurals>
     <string name="connections_close">Закрыть соединение</string>
     <string name="connections_close_all">Закрыть все</string>
     <string name="connections_close_all_confirm">Закрыть все живые соединения?</string>
