@@ -11,7 +11,11 @@ import (
 
 // Write stores r at path. The old file stays until r has been read to the end,
 // so a download that breaks off does not cost the copy that worked.
-func Write(path string, r io.Reader) (err error) {
+func Write(path string, r io.Reader) error { return WriteChecked(path, r, nil) }
+
+// WriteChecked is Write with a look at the complete download, in the file it
+// was written to next to path, before it takes the place of the old one.
+func WriteChecked(path string, r io.Reader, check func(file string) error) (err error) {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
@@ -24,6 +28,9 @@ func Write(path string, r io.Reader) (err error) {
 	_, err = io.Copy(f, r)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
+	}
+	if err == nil && check != nil {
+		err = check(f.Name())
 	}
 	if err != nil {
 		return err

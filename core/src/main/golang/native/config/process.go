@@ -6,11 +6,13 @@ import (
 	"strings"
 
 	"cfa/native/common"
+	"cfa/native/platform"
 
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 var processors = []processor{
@@ -89,6 +91,11 @@ func patchTun(cfg *config.RawConfig, _ string) error {
 	cfg.Tun.Enable = false
 	cfg.Tun.AutoRoute = false
 	cfg.Tun.AutoDetectInterface = false
+	// The core applies the limit to every session with a TUN inbound, ours from
+	// native/tun included (core patch 0061); a value in the profile stays.
+	if cfg.Tun.UDPSessionLimit == 0 {
+		cfg.Tun.UDPSessionLimit = platform.UDPSessionLimit(tunnel.DefaultTUNUDPSessionLimit)
+	}
 	return nil
 }
 
