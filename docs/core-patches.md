@@ -1342,6 +1342,16 @@ dropped long ago, and the first connections failed. The end of a ticket is a tim
 Origin: getmikan/Citrus 3db2cf55 (Nemu-x), unchanged. Test: `transport/vless/encryption`; it checks the stored time,
 not a sleep. Delete when upstream has the change.
 
+### 0075 XHTTP packet-up: a lost upload ends the connection
+
+When an upload request failed on the way, a CDN answering 502 for example, only the next write returned the error. An
+application that had sent its request and waited for the answer never wrote again, and the server waited for the
+missing part, so both hung for good. After a lost upload a read that gets nothing for 30 seconds fails now. The
+download still delivers whatever the server sends until then.
+
+Origin: getmikan/Citrus a4a1c43f (Nemu-x), fitted to the pipelined writer of 0038. Tests: `transport/xhttp`, also with
+the race detector. Delete when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
