@@ -83,7 +83,8 @@ jobs:
         run: |
           go test -race -count=1 -tags foss,with_gvisor,cmfa \
             github.com/metacubex/mihomo/common/queue \
-            github.com/metacubex/mihomo/adapter
+            github.com/metacubex/mihomo/adapter \
+            github.com/metacubex/mihomo/transport/xhttp
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
