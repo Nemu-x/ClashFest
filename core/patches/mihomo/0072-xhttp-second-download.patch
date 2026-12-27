@@ -51,10 +51,10 @@ index d0f3c3fb..16c4d0ed 100644
  		// magic header instructs nginx + apache to not buffer response body
 diff --git a/transport/xhttp/server_download_test.go b/transport/xhttp/server_download_test.go
 new file mode 100644
-index 00000000..addd0fcc
+index 00000000..f58fdd1f
 --- /dev/null
 +++ b/transport/xhttp/server_download_test.go
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,121 @@
 +package xhttp
 +
 +import (
@@ -162,6 +162,7 @@ index 00000000..addd0fcc
 +	for round := 0; round < 2; round++ {
 +		var wg sync.WaitGroup
 +		for _, id := range []string{"a", "b", "c"} {
++			id := id
 +			// the upload may arrive before the download
 +			assert.Equal(t, http.StatusOK, packetUpload(t, h, id, "0", []byte(id)))
 +			wg.Add(1)
