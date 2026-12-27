@@ -220,6 +220,7 @@ val goTestNativeSnapshot by tasks.registering(Exec::class) {
         "github.com/metacubex/mihomo/component/updater",
         "github.com/metacubex/mihomo/component/resource",
         "github.com/metacubex/mihomo/common/net",
+        "github.com/metacubex/mihomo/common/queue",
         "github.com/metacubex/mihomo/common/sockopt",
         "github.com/metacubex/mihomo/component/fragment",
         "github.com/metacubex/mihomo/common/convert",

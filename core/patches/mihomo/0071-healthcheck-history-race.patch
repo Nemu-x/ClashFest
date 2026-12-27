@@ -1,0 +1,198 @@
+ClashFest core patch 0071: the history of health checks without races.
+queue.go from Rerowros/veles 02c91175 (v1.19.34-veles.8) by Rerowros; the tests
+are ClashFest's.
+
+- Queue.Pop and Queue.Last look at the length under the lock: two consumers of
+  the last item could both pass the check, and the second one panicked;
+- Queue.PutBounded adds a record and drops the oldest in one step, so tests of
+  one proxy that run at the same time keep a full history.
+
+diff --git a/adapter/adapter.go b/adapter/adapter.go
+index 3f761798..3865619f 100644
+--- a/adapter/adapter.go
++++ b/adapter/adapter.go
+@@ -181,10 +181,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 		}
+ 
+ 		p.alive.Store(alive)
+-		p.history.Put(record)
+-		if p.history.Len() > defaultHistoriesNum {
+-			p.history.Pop()
+-		}
++		p.history.PutBounded(record, defaultHistoriesNum)
+ 
+ 		state, _ := p.extra.LoadOrStoreFn(url, func() *internalProxyState {
+ 			return &internalProxyState{
+@@ -199,10 +196,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 		}
+ 
+ 		state.alive.Store(alive)
+-		state.history.Put(record)
+-		if state.history.Len() > defaultHistoriesNum {
+-			state.history.Pop()
+-		}
++		state.history.PutBounded(record, defaultHistoriesNum)
+ 
+ 	}()
+ 
+diff --git a/adapter/adapter_history_test.go b/adapter/adapter_history_test.go
+new file mode 100644
+index 00000000..9805f9c7
+--- /dev/null
++++ b/adapter/adapter_history_test.go
+@@ -0,0 +1,39 @@
++package adapter
++
++import (
++	"context"
++	"os"
++	"sync"
++	"testing"
++
++	"github.com/metacubex/mihomo/adapter/outbound"
++
++	"github.com/stretchr/testify/assert"
++)
++
++// Several groups can test one proxy at the same time. Adding a record and
++// dropping the oldest used to be separate steps, so two tests could each drop
++// one where one was enough, and a reader could meet an emptied queue.
++func TestURLTestConcurrentHistory(t *testing.T) {
++	const url = "https://example.com/"
++	p := NewProxy(writeFails{outbound.NewDirect(), os.ErrDeadlineExceeded})
++	for i := 0; i < defaultHistoriesNum-1; i++ {
++		_, _ = p.URLTest(context.Background(), url, nil)
++	}
++	assert.Len(t, p.DelayHistoryForTestUrl(url), defaultHistoriesNum-1)
++
++	var wg sync.WaitGroup
++	for i := 0; i < 16; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 5; j++ {
++				_, _ = p.URLTest(context.Background(), url, nil)
++				_ = p.LastDelayForTestUrl(url)
++				assert.Len(t, p.DelayHistory(), defaultHistoriesNum)
++				assert.Len(t, p.DelayHistoryForTestUrl(url), defaultHistoriesNum)
++			}
++		}()
++	}
++	wg.Wait()
++}
+diff --git a/common/queue/queue.go b/common/queue/queue.go
+index c3284204..daa3dcff 100644
+--- a/common/queue/queue.go
++++ b/common/queue/queue.go
+@@ -23,27 +23,39 @@ func (q *Queue[T]) Put(items ...T) {
+ 
+ // Pop returns the head of items.
+ func (q *Queue[T]) Pop() (head T) {
++	q.lock.Lock()
++	defer q.lock.Unlock()
++
+ 	if len(q.items) == 0 {
+ 		return
+ 	}
+ 
+-	q.lock.Lock()
+ 	head = q.items[0]
+ 	q.items = q.items[1:]
+-	q.lock.Unlock()
+ 	return head
+ }
+ 
+ // Last returns the last of item.
+ func (q *Queue[T]) Last() (last T) {
++	q.lock.RLock()
++	defer q.lock.RUnlock()
++
+ 	if len(q.items) == 0 {
+ 		return
+ 	}
+ 
+-	q.lock.RLock()
+-	last = q.items[len(q.items)-1]
+-	q.lock.RUnlock()
+-	return last
++	return q.items[len(q.items)-1]
++}
++
++// PutBounded appends an item and retains the most recent limit items (limit > 0).
++func (q *Queue[T]) PutBounded(item T, limit int) {
++	q.lock.Lock()
++	defer q.lock.Unlock()
++
++	q.items = append(q.items, item)
++	if extra := len(q.items) - limit; extra > 0 {
++		q.items = q.items[extra:]
++	}
+ }
+ 
+ // Copy get the copy of queue.
+diff --git a/common/queue/queue_race_test.go b/common/queue/queue_race_test.go
+new file mode 100644
+index 00000000..4815500a
+--- /dev/null
++++ b/common/queue/queue_race_test.go
+@@ -0,0 +1,60 @@
++package queue
++
++import (
++	"sync"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++)
++
++func TestQueuePutBounded(t *testing.T) {
++	q := New[int](3)
++	for i := 0; i < 10; i++ {
++		q.PutBounded(i, 3)
++	}
++	assert.Equal(t, []int{7, 8, 9}, q.Copy())
++}
++
++// Pop and Last looked at the length before they took the lock: two consumers of
++// the last item could both pass that check, and the second one panicked.
++func TestQueueConcurrentPopLast(t *testing.T) {
++	for round := 0; round < 500; round++ {
++		q := New[int](1)
++		q.Put(1)
++		var wg sync.WaitGroup
++		popped := make(chan int, 4)
++		for i := 0; i < 4; i++ {
++			wg.Add(2)
++			go func() { defer wg.Done(); popped <- q.Pop() }()
++			go func() { defer wg.Done(); _ = q.Last() }()
++		}
++		wg.Wait()
++		close(popped)
++		sum := 0
++		for v := range popped {
++			sum += v
++		}
++		assert.Equal(t, 1, sum, "the item is popped once")
++		assert.Equal(t, int64(0), q.Len())
++	}
++}
++
++func TestQueueConcurrentPutBounded(t *testing.T) {
++	q := New[int](3)
++	for i := 0; i < 3; i++ {
++		q.Put(i)
++	}
++	var wg sync.WaitGroup
++	for i := 0; i < 8; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 200; j++ {
++				q.PutBounded(j, 3)
++				_ = q.Last()
++				assert.Equal(t, int64(3), q.Len())
++			}
++		}()
++	}
++	wg.Wait()
++}

@@ -1296,6 +1296,17 @@ Measured in Citrus with its `Concurrent` test, 2,000 runs under `-race` and load
 Origin: getmikan/Citrus#255 (Nemu-x), unchanged. Tests: `transport/sudoku/tsudoku` and its `httpht`. Delete when
 upstream has the change.
 
+### 0071 Health check history without races
+
+`Queue.Pop` and `Queue.Last` looked at the length before they took the lock. Two consumers of the last item could
+both pass that check, and the second one panicked. The history of a proxy was kept in three steps, add, count, drop
+the oldest, so tests of the same proxy at the same time could each drop a record where one was enough. Groups that
+share a proxy do test it at the same time. Both checks are under the lock now, and `PutBounded` does the three steps
+in one.
+
+Origin: Rerowros/veles 02c91175 (Rerowros) for the queue. Tests: `common/queue`, `adapter`, run by CI with the race
+detector too. Delete when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
