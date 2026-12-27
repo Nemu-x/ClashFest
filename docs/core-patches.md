@@ -1333,6 +1333,15 @@ Origin: getmikan/Citrus `fix/dns-policy-reset` (Nemu-x); the app's part is Clash
 detector, with those of Citrus and one against a local DoT server for every kind of server list; `DnsResetGateTest`.
 Delete when upstream resets the policies.
 
+### 0074 VLESS encryption: the ticket ends by the wall clock
+
+With `0rtt` in `encryption` the client keeps a ticket for as long as the server allows, 600 seconds for example. It
+compared the monotonic clock, which stops while the phone sleeps, so after the sleep it used a ticket the server had
+dropped long ago, and the first connections failed. The end of a ticket is a time of day now, as on the server.
+
+Origin: getmikan/Citrus 3db2cf55 (Nemu-x), unchanged. Test: `transport/vless/encryption`; it checks the stored time,
+not a sleep. Delete when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
