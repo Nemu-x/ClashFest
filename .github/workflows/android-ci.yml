@@ -140,4 +140,5 @@ jobs:
         run: |
           go test -race -count=1 -timeout 5m -tags foss,with_gvisor,cmfa \
             github.com/metacubex/mihomo/common/queue \
-            github.com/metacubex/mihomo/adapter
+            github.com/metacubex/mihomo/adapter \
+            github.com/metacubex/mihomo/transport/xhttp

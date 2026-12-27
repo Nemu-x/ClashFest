@@ -1307,6 +1307,16 @@ in one.
 Origin: Rerowros/veles 02c91175 (Rerowros) for the queue. Tests: `common/queue`, `adapter`, run by CI with the race
 detector too. Delete when upstream has the change.
 
+### 0072 XHTTP server: one download per session
+
+A second download of a session that already has one ran a second inner handler on the same upload queue, and the two
+took packets from each other. The server answers it with 409 and leaves the first one alone. Other sessions run
+beside it, and an ID is free again once its session has ended. Only profiles with an XHTTP listener use the code: the
+client, which opens one download per session, is unchanged, and so is the wire format.
+
+Origin: getmikan/Citrus 8fb9ce87 (Nemu-x), only this part of the commit. Tests: `transport/xhttp`, also with the race
+detector. Delete when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

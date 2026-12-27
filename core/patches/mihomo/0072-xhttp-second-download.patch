@@ -1,0 +1,178 @@
+ClashFest core patch 0072: an XHTTP session has one download at a time.
+beginDownload from getmikan/Citrus 8fb9ce87 by Nemu-x, without the rest of
+that commit; the tests are extended.
+
+A second concurrent download of a session ran a second inner handler on the
+same upload queue, and the two took packets from each other. The server now
+answers it with 409 and leaves the first one alone.
+
+diff --git a/transport/xhttp/server.go b/transport/xhttp/server.go
+index d0f3c3fb..16c4d0ed 100644
+--- a/transport/xhttp/server.go
++++ b/transport/xhttp/server.go
+@@ -80,6 +80,7 @@ type httpSession struct {
+ 	uploadQueue *UploadQueue
+ 	connected   chan struct{}
+ 	once        sync.Once
++	downloading bool // a session download is being served; guarded by requestHandler.mu
+ }
+ 
+ func newHTTPSession(maxPackets int) *httpSession {
+@@ -138,6 +139,19 @@ func NewServerHandler(opt ServerOption) (http.Handler, error) {
+ 	}, nil
+ }
+ 
++// beginDownload marks the session download as served; a second concurrent
++// download of the same session would run a second inner handler on the same
++// upload queue.
++func (h *requestHandler) beginDownload(s *httpSession) bool {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if s.downloading {
++		return false
++	}
++	s.downloading = true
++	return true
++}
++
+ func (h *requestHandler) upsertSession(sessionID string) *httpSession {
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
+@@ -429,6 +443,10 @@ func (h *requestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 
+ 	// stream-up/packet-up download: GET /path/{session}
+ 	if r.Method == http.MethodGet && sessionId != "" && seqStr == "" && h.allowSessionDownload() {
++		if !h.beginDownload(currentSession) {
++			http.Error(w, "session download already in progress", http.StatusConflict)
++			return
++		}
+ 		currentSession.markConnected()
+ 
+ 		// magic header instructs nginx + apache to not buffer response body
+diff --git a/transport/xhttp/server_download_test.go b/transport/xhttp/server_download_test.go
+new file mode 100644
+index 00000000..f58fdd1f
+--- /dev/null
++++ b/transport/xhttp/server_download_test.go
+@@ -0,0 +1,121 @@
++package xhttp
++
++import (
++	"io"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func downloadHandler(t *testing.T, connHandler func(net.Conn)) http.Handler {
++	t.Helper()
++	h, err := NewServerHandler(ServerOption{
++		Config:      Config{Path: "/xhttp", Mode: "packet-up"},
++		ConnHandler: connHandler,
++	})
++	require.NoError(t, err)
++	return h
++}
++
++func packetUpload(t *testing.T, h http.Handler, session, seq string, payload []byte) int {
++	t.Helper()
++	config := Config{Path: "/xhttp", Mode: "packet-up"}
++	req := httptest.NewRequest(http.MethodPost, "https://example.com/xhttp", nil)
++	require.NoError(t, config.FillPacketRequest(req, session, seq, payload))
++	if req.Body == nil {
++		req.Body = http.NoBody
++	}
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, req)
++	return rec.Result().StatusCode
++}
++
++func sessionDownload(t *testing.T, h http.Handler, session string) (int, string) {
++	t.Helper()
++	config := Config{Path: "/xhttp", Mode: "packet-up"}
++	req := httptest.NewRequest(http.MethodGet, "https://example.com/xhttp", http.NoBody)
++	require.NoError(t, config.FillStreamRequest(req, session))
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, req)
++	return rec.Result().StatusCode, rec.Body.String()
++}
++
++// One session has one download: a second one would run a second inner handler
++// on the same upload queue and take packets of the first.
++func TestServerHandlerSecondDownloadRefused(t *testing.T) {
++	started := make(chan struct{}, 8)
++	h := downloadHandler(t, func(conn net.Conn) {
++		defer conn.Close()
++		started <- struct{}{}
++		b := make([]byte, 4)
++		if _, err := io.ReadFull(conn, b); err == nil {
++			_, _ = conn.Write(b)
++		}
++	})
++
++	type answer struct {
++		code int
++		body string
++	}
++	first := make(chan answer, 1)
++	go func() {
++		code, body := sessionDownload(t, h, "s")
++		first <- answer{code, body}
++	}()
++	<-started
++
++	var wg sync.WaitGroup
++	for i := 0; i < 4; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			code, _ := sessionDownload(t, h, "s")
++			assert.Equal(t, http.StatusConflict, code)
++		}()
++	}
++	wg.Wait()
++
++	// the first download is untouched: it gets the upload and answers it
++	assert.Equal(t, http.StatusOK, packetUpload(t, h, "s", "0", []byte("ping")))
++	select {
++	case a := <-first:
++		assert.Equal(t, answer{http.StatusOK, "ping"}, a)
++	case <-time.After(5 * time.Second):
++		t.Fatal("the first download did not finish")
++	}
++	assert.Empty(t, started, "one inner handler per session")
++}
++
++// The guard belongs to a session, not to its ID or to the handler: other
++// sessions run beside it, and an ID is free again once its session has ended.
++func TestServerHandlerDownloadsOfOtherSessions(t *testing.T) {
++	h := downloadHandler(t, func(conn net.Conn) {
++		defer conn.Close()
++		b := make([]byte, 1)
++		if _, err := io.ReadFull(conn, b); err == nil {
++			_, _ = conn.Write(b)
++		}
++	})
++	for round := 0; round < 2; round++ {
++		var wg sync.WaitGroup
++		for _, id := range []string{"a", "b", "c"} {
++			id := id
++			// the upload may arrive before the download
++			assert.Equal(t, http.StatusOK, packetUpload(t, h, id, "0", []byte(id)))
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				code, body := sessionDownload(t, h, id)
++				assert.Equal(t, http.StatusOK, code)
++				assert.Equal(t, id, body)
++			}()
++		}
++		wg.Wait()
++	}
++}
