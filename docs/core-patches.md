@@ -1317,6 +1317,22 @@ client, which opens one download per session, is unchanged, and so is the wire f
 Origin: getmikan/Citrus 8fb9ce87 (Nemu-x), only this part of the commit. Tests: `transport/xhttp`, also with the race
 detector. Delete when upstream has the change.
 
+### 0073 DNS: a network change resets every server
+
+`Resolver.ResetConnection` closed the connections of `nameserver`, `fallback` and `default-nameserver`. A server named
+only in `nameserver-policy` or `proxy-server-nameserver-policy` kept its DoT, DoH or DoQ connection from the old
+network, so after a switch between Wi-Fi and mobile data the names of that policy waited for a timeout. Those servers
+are reset as well now, and a server that several lists or domains share is reset once. A DoT query that began before
+the reset no longer puts its connection back among the idle ones, and the servers learned from DHCP are read under
+their lock.
+
+The app asks for the reset in `NetworkObserveModule`. It used to do so only when the list of system DNS servers
+changed; it now does so for another network with the same list too (`DnsResetGate`).
+
+Origin: getmikan/Citrus `fix/dns-policy-reset` (Nemu-x); the app's part is ClashFest's. Tests: `dns`, also with the race
+detector, with those of Citrus and one against a local DoT server for every kind of server list; `DnsResetGateTest`.
+Delete when upstream resets the policies.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

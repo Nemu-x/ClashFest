@@ -104,8 +104,7 @@ class NetworkObserveModule(service: Service) : Module<Network?>(service) {
 
     private val networkInfos = ConcurrentHashMap<Network, NetworkInfo>()
 
-    @Volatile
-    private var curDnsList = emptyList<String>()
+    private val dnsResetGate = DnsResetGate<Network>()
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -268,10 +267,8 @@ class NetworkObserveModule(service: Service) : Module<Network?>(service) {
                 ?: connectivity.getLinkProperties(it)?.dnsServers
         } ?: emptyList()
         val dnsList = dnsServers.map { it.asSocketAddressText(53) }
-        val prevDnsList = curDnsList
-        if (prevDnsList != dnsList) {
-            Log.i("notifyDnsChange updated: ${prevDnsList.size} -> ${dnsList.size}")
-            curDnsList = dnsList
+        if (dnsResetGate.update(network, dnsList)) {
+            Log.i("notifyDnsChange updated: ${dnsList.size} servers")
             Clash.notifyDnsChanged(dnsList)
         }
         notifyNetworkChange(network)
