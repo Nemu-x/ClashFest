@@ -1,0 +1,259 @@
+ClashFest core patch 0073: a network change resets the DNS servers of policies too.
+ClashFest's own code.
+
+Resolver.ResetConnection closed the connections of nameserver and fallback only.
+Servers used by nameserver-policy or proxy-server-nameserver-policy alone kept
+theirs from the old network, and lookups through them waited for a timeout.
+
+diff --git a/dns/reset_policy_test.go b/dns/reset_policy_test.go
+new file mode 100644
+index 00000000..71198d78
+--- /dev/null
++++ b/dns/reset_policy_test.go
+@@ -0,0 +1,153 @@
++package dns
++
++import (
++	"context"
++	"crypto/tls"
++	"net"
++	"net/netip"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/component/ca"
++
++	D "github.com/miekg/dns"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++type countingListener struct {
++	net.Listener
++	accepted atomic.Int32
++}
++
++func (l *countingListener) Accept() (net.Conn, error) {
++	c, err := l.Listener.Accept()
++	if err == nil {
++		l.accepted.Add(1)
++	}
++	return c, err
++}
++
++// dotServer answers every A question over TLS and counts its connections.
++func dotServer(t *testing.T) (NameServer, *atomic.Int32) {
++	t.Helper()
++	cert, key, _, err := ca.NewRandomTLSKeyPair(ca.KeyPairTypeP256)
++	require.NoError(t, err)
++	pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
++	require.NoError(t, err)
++	tcp, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	l := &countingListener{Listener: tcp}
++	started := make(chan struct{})
++	srv := &D.Server{
++		Listener:          tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{pair}}),
++		NotifyStartedFunc: func() { close(started) },
++		Handler: D.HandlerFunc(func(w D.ResponseWriter, m *D.Msg) {
++			_ = w.WriteMsg(expiredAnswer(m, netip.MustParseAddr("192.0.2.3")))
++		}),
++	}
++	go func() { _ = srv.ActivateAndServe() }()
++	<-started
++	t.Cleanup(func() { _ = srv.Shutdown() })
++	return NameServer{Net: "tls", Addr: tcp.Addr().String(), Params: map[string]string{"skip-cert-verify": "true"}}, &l.accepted
++}
++
++// After a network change the servers of nameserver-policy have to be dialed
++// again like all others: their connections went out on the old network.
++func TestResetConnectionPolicy(t *testing.T) {
++	const domain = "+.corp.example"
++	withECS := func(ns NameServer) NameServer {
++		ns.Params = map[string]string{"skip-cert-verify": "true", "ecs": "192.0.2.0/24"}
++		return ns
++	}
++	for _, tt := range []struct {
++		name     string
++		config   func(ns, other NameServer) Config
++		resolver func(rs Resolvers) *Resolver
++	}{
++		{
++			name:     "nameserver",
++			config:   func(ns, _ NameServer) Config { return Config{Main: []NameServer{ns}} },
++			resolver: func(rs Resolvers) *Resolver { return rs.Resolver },
++		},
++		{
++			name: "nameserver-policy",
++			config: func(ns, other NameServer) Config {
++				return Config{Main: []NameServer{other}, Policy: []Policy{{Domain: domain, NameServers: []NameServer{ns}}}}
++			},
++			resolver: func(rs Resolvers) *Resolver { return rs.Resolver },
++		},
++		{
++			name: "nameserver-policy with ecs",
++			config: func(ns, other NameServer) Config {
++				return Config{Main: []NameServer{other}, Policy: []Policy{{Domain: domain, NameServers: []NameServer{withECS(ns)}}}}
++			},
++			resolver: func(rs Resolvers) *Resolver { return rs.Resolver },
++		},
++		{
++			name: "proxy-server-nameserver-policy",
++			config: func(ns, other NameServer) Config {
++				return Config{Main: []NameServer{other}, ProxyServer: []NameServer{other},
++					ProxyServerPolicy: []Policy{{Domain: domain, NameServers: []NameServer{ns}}}}
++			},
++			resolver: func(rs Resolvers) *Resolver { return rs.ProxyResolver },
++		},
++		{
++			name: "direct-nameserver",
++			config: func(ns, other NameServer) Config {
++				return Config{Main: []NameServer{other}, DirectServer: []NameServer{ns}}
++			},
++			resolver: func(rs Resolvers) *Resolver { return rs.DirectResolver },
++		},
++		{
++			name: "direct-nameserver-follow-policy",
++			config: func(ns, other NameServer) Config {
++				return Config{Main: []NameServer{other}, DirectServer: []NameServer{other}, DirectFollowPolicy: true,
++					Policy: []Policy{{Domain: domain, NameServers: []NameServer{ns}}}}
++			},
++			resolver: func(rs Resolvers) *Resolver { return rs.DirectResolver },
++		},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			ns, conns := dotServer(t)
++			other, otherConns := dotServer(t)
++			rs := NewResolver(tt.config(ns, other))
++			r := tt.resolver(rs)
++			ask := func(host string) {
++				t.Helper()
++				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++				defer cancel()
++				m := new(D.Msg)
++				m.SetQuestion(host+".corp.example.", D.TypeA)
++				answer, err := r.ExchangeContext(ctx, m)
++				require.NoError(t, err)
++				require.Len(t, answer.Answer, 1)
++			}
++
++			ask("a")
++			ask("b")
++			require.Equal(t, int32(1), conns.Load(), "the connection is reused")
++
++			rs.ResetConnection()
++			ask("c")
++			assert.Equal(t, int32(2), conns.Load(), "a connection from before the reset was used")
++			assert.Equal(t, int32(0), otherConns.Load(), "the other server has no part in this")
++		})
++	}
++}
++
++// A server that many domains share is reset once, whatever wraps it.
++func TestPolicyClientsOnce(t *testing.T) {
++	ns := NameServer{Net: "tls", Addr: "192.0.2.53:853"}
++	ecs := NameServer{Net: "tls", Addr: "192.0.2.53:853", Params: map[string]string{"ecs": "192.0.2.0/24", "disable-ipv6": "true"}}
++	second := NameServer{Net: "https", Addr: "https://192.0.2.54/dns-query"}
++	rs := NewResolver(Config{Policy: []Policy{
++		{Domain: "a.example", NameServers: []NameServer{ns, second}},
++		{Domain: "b.example", NameServers: []NameServer{ecs}},
++		{Domain: "c.example", NameServers: []NameServer{ns}},
++	}})
++	require.Len(t, rs.policyClients, 2)
++	assert.Equal(t, "tls://192.0.2.53:853", rs.policyClients[0].Address())
++	assert.IsType(t, (*dnsOverHTTPS)(nil), rs.policyClients[1])
++}
+diff --git a/dns/resolver.go b/dns/resolver.go
+index 1514bcb1..793ec471 100644
+--- a/dns/resolver.go
++++ b/dns/resolver.go
+@@ -17,6 +17,7 @@ import (
+ 	D "github.com/miekg/dns"
+ 	"github.com/samber/lo"
+ 	"golang.org/x/exp/maps"
++	"golang.org/x/exp/slices"
+ )
+ 
+ type dnsClient interface {
+@@ -47,6 +48,7 @@ type Resolver struct {
+ 	group                 singleflight.Group[*D.Msg]
+ 	cache                 dnsCache
+ 	policy                []dnsPolicy
++	policyClients         []dnsClient // the transports of policy, each once; for ResetConnection
+ 	defaultResolver       *Resolver
+ 
+ 	// dns.serve-expired, ClashFest core patch 0014; the zero values are mihomo's behaviour
+@@ -445,6 +447,9 @@ func (r *Resolver) ResetConnection() {
+ 		for _, c := range r.fallback {
+ 			c.ResetConnection()
+ 		}
++		for _, c := range r.policyClients {
++			c.ResetConnection()
++		}
+ 		if dr := r.defaultResolver; dr != nil {
+ 			dr.ResetConnection()
+ 		}
+@@ -614,7 +619,17 @@ func NewResolver(config Config) (rs Resolvers) {
+ 		return
+ 	}
+ 
+-	makePolicy := func(policies []Policy) (dnsPolicies []dnsPolicy) {
++	makePolicy := func(policies []Policy) (dnsPolicies []dnsPolicy, policyClients []dnsClient) {
++		policyTransform := func(nameserver []NameServer) []dnsClient {
++			clients := cacheTransform(nameserver)
++			for _, c := range clients {
++				// Many domains share a few servers, and a server may be wrapped differently for each.
++				if c = rewrapClient(c, nil); !slices.Contains(policyClients, c) {
++					policyClients = append(policyClients, c)
++				}
++			}
++			return clients
++		}
+ 		var triePolicy *trie.DomainTrie[[]dnsClient]
+ 		insertPolicy := func(policy dnsPolicy) {
+ 			if triePolicy != nil {
+@@ -629,12 +644,12 @@ func NewResolver(config Config) (rs Resolvers) {
+ 
+ 		for _, policy := range policies {
+ 			if policy.Matcher != nil {
+-				insertPolicy(domainMatcherPolicy{matcher: policy.Matcher, dnsClients: cacheTransform(policy.NameServers)})
++				insertPolicy(domainMatcherPolicy{matcher: policy.Matcher, dnsClients: policyTransform(policy.NameServers)})
+ 			} else {
+ 				if triePolicy == nil {
+ 					triePolicy = trie.New[[]dnsClient]()
+ 				}
+-				if err := triePolicy.Insert(policy.Domain, cacheTransform(policy.NameServers)); err != nil {
++				if err := triePolicy.Insert(policy.Domain, policyTransform(policy.NameServers)); err != nil {
+ 					log.Warnln("[DNS] skip invalid nameserver policy: %s", err)
+ 				}
+ 			}
+@@ -648,8 +663,8 @@ func NewResolver(config Config) (rs Resolvers) {
+ 		main:        cacheTransform(config.Main),
+ 		cache:       config.newCache(),
+ 		ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
+-		policy:      makePolicy(config.Policy),
+ 	}
++	r.policy, r.policyClients = makePolicy(config.Policy)
+ 	r.defaultResolver = defaultResolver
+ 	rs.Resolver = r
+ 
+@@ -659,8 +674,8 @@ func NewResolver(config Config) (rs Resolvers) {
+ 			main:        cacheTransform(config.ProxyServer),
+ 			cache:       config.newCache(),
+ 			ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
+-			policy:      makePolicy(config.ProxyServerPolicy),
+ 		}
++		rs.ProxyResolver.policy, rs.ProxyResolver.policyClients = makePolicy(config.ProxyServerPolicy)
+ 	}
+ 
+ 	if len(config.DirectServer) != 0 {
+@@ -671,7 +686,7 @@ func NewResolver(config Config) (rs Resolvers) {
+ 			ipv6Timeout: time.Duration(config.IPv6Timeout) * time.Millisecond,
+ 		}
+ 		if config.DirectFollowPolicy {
+-			rs.DirectResolver.policy = r.policy
++			rs.DirectResolver.policy = r.policy // r resets their connections
+ 		}
+ 	}
+ 
