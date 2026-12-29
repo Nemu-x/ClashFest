@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://nemu-x.github.io/ClashFest/"><b>⬇️ Download</b></a> ·
+  <a href="https://clashfest.nemux.dev/"><b>⬇️ Download</b></a> ·
   <a href="https://github.com/Nemu-x/ClashFest/wiki"><b>📖 Wiki</b></a> ·
   <a href="https://t.me/nemux_dev">Telegram</a> ·
   <a href="https://github.com/Nemu-x/ClashFest/releases">Releases</a> ·
@@ -41,7 +41,7 @@ defaults for everyday use.
 
 **F-Droid** builds ClashFest from source and, because the build is reproducible, ships the very same APK with the same signature as the downloads below. You can move between the F-Droid and GitHub versions without reinstalling or losing your subscriptions. The F-Droid version is updated by F-Droid and has no built-in update check.
 
-**Latest release — direct downloads** (always point to the newest version; also on the [download page](https://nemu-x.github.io/ClashFest/)):
+**Latest release — direct downloads** (always point to the newest version; also on the [download page](https://clashfest.nemux.dev/)):
 
 | Device | Download |
 | --- | --- |
