@@ -1405,6 +1405,21 @@ text of the error does not change.
 Origin: getmikan/Citrus bff12aca (Nemu-x), fitted to 0053. Test: `tunnel`, also with the race detector. Delete together
 with 0053.
 
+### 0081 mux.cool: no new streams on a dead or stuck connection
+
+For nodes with `mux-cool` (0037). After a network change the old TCP connection is dead but not closed, and every new
+stream joined it until the kernel gave up. New streams now skip a connection that has not answered for five seconds
+after a stream was opened on it, and one whose reading is held up by a paused download; they come back once it answers.
+At the limit of `max-carriers` such a connection is still used rather than waiting for a free place.
+
+The read loop no longer waits for its own `End` frames when the uplink is full, nor for a stream that was closed
+already, so one stream does not stop the others.
+
+Left out: veles closes a stream that nobody reads for 30 seconds. That would end a paused download.
+
+Origin: Rerowros/veles 753da24 (P45, P55), the client side. Tests: `transport/muxcool`, also with the race detector.
+Delete together with 0037.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
