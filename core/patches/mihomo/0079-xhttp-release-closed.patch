@@ -1,0 +1,254 @@
+ClashFest core patch 0079: a closed connection over HTTP/2 is freed at once.
+From Rerowros/veles 753da24 (GPL-3.0).
+
+The HTTP/2 client keeps timers of a closed connection for up to 300 seconds, and
+through them the whole TLS state. A test of Close during Write comes with it
+(P53 there): the writer of 0038 has no such panic.
+
+diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
+index cc58d4ad..2568007a 100644
+--- a/transport/xhttp/client.go
++++ b/transport/xhttp/client.go
+@@ -385,7 +385,7 @@ func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFun
+ 				_ = raw.Close()
+ 				return nil, err
+ 			}
+-			return wrapped, nil
++			return newReleasedConn(wrapped), nil
+ 		},
+ 		IdleConnTimeout: ConnIdleTimeout,
+ 		Protocols:       protocols,
+diff --git a/transport/xhttp/closed_conn.go b/transport/xhttp/closed_conn.go
+new file mode 100644
+index 00000000..daf8f501
+--- /dev/null
++++ b/transport/xhttp/closed_conn.go
+@@ -0,0 +1,82 @@
++package xhttp
++
++import (
++	"net"
++	"sync/atomic"
++	"time"
++)
++
++// releasedConn drops the wrapped connection once it is closed
++// (ClashFest core patch 0079, from Rerowros/veles). The HTTP/2 client of net/http keeps a pointer to a closed connection in
++// its ping timer (up to 45 s) and idle timer (up to 300 s), and through it the
++// whole TLS state.
++type releasedConn struct {
++	conn          atomic.Pointer[net.Conn]
++	local, remote net.Addr
++}
++
++func newReleasedConn(conn net.Conn) *releasedConn {
++	c := &releasedConn{local: conn.LocalAddr(), remote: conn.RemoteAddr()}
++	c.conn.Store(&conn)
++	return c
++}
++
++func (c *releasedConn) Read(b []byte) (int, error) {
++	if conn := c.conn.Load(); conn != nil {
++		return (*conn).Read(b)
++	}
++	return 0, net.ErrClosed
++}
++
++func (c *releasedConn) Write(b []byte) (int, error) {
++	if conn := c.conn.Load(); conn != nil {
++		return (*conn).Write(b)
++	}
++	return 0, net.ErrClosed
++}
++
++// Close keeps the connection reachable until the close is over: a TLS close can
++// hang on a dead peer, and the HTTP/2 client then closes NetConn under it.
++func (c *releasedConn) Close() error {
++	conn := c.conn.Load()
++	if conn == nil {
++		return net.ErrClosed
++	}
++	err := (*conn).Close()
++	c.conn.Store(nil)
++	return err
++}
++
++// NetConn is what the HTTP/2 client looks for to abort a hanging TLS close.
++func (c *releasedConn) NetConn() net.Conn {
++	if conn := c.conn.Load(); conn != nil {
++		if tc, ok := (*conn).(interface{ NetConn() net.Conn }); ok {
++			return tc.NetConn()
++		}
++	}
++	return nil
++}
++
++func (c *releasedConn) LocalAddr() net.Addr  { return c.local }
++func (c *releasedConn) RemoteAddr() net.Addr { return c.remote }
++
++func (c *releasedConn) SetDeadline(t time.Time) error {
++	if conn := c.conn.Load(); conn != nil {
++		return (*conn).SetDeadline(t)
++	}
++	return net.ErrClosed
++}
++
++func (c *releasedConn) SetReadDeadline(t time.Time) error {
++	if conn := c.conn.Load(); conn != nil {
++		return (*conn).SetReadDeadline(t)
++	}
++	return net.ErrClosed
++}
++
++func (c *releasedConn) SetWriteDeadline(t time.Time) error {
++	if conn := c.conn.Load(); conn != nil {
++		return (*conn).SetWriteDeadline(t)
++	}
++	return net.ErrClosed
++}
+diff --git a/transport/xhttp/closed_conn_test.go b/transport/xhttp/closed_conn_test.go
+new file mode 100644
+index 00000000..4adaa601
+--- /dev/null
++++ b/transport/xhttp/closed_conn_test.go
+@@ -0,0 +1,79 @@
++//go:build go1.24
++
++package xhttp
++
++import (
++	"context"
++	"io"
++	"net"
++	"runtime"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/stretchr/testify/require"
++)
++
++// heavyConn stands for a TLS connection: its state is what a closed connection must not keep.
++type heavyConn struct {
++	net.Conn
++	state []byte
++}
++
++// TestClosedConnIsReleased: the TLS state of a
++// closed XHTTP connection over HTTP/2 is garbage at once. The HTTP/2 client keeps
++// timers on a closed connection (idle: up to 300 s, ping: 45 s), and through them
++// every closed connection held about 60 KB.
++func TestClosedConnIsReleased(t *testing.T) {
++	const conns = 20
++	for _, mode := range []string{"stream-one", "stream-up", "packet-up"} {
++		t.Run(mode, func(t *testing.T) {
++			ln, err := net.Listen("tcp", "127.0.0.1:0")
++			require.NoError(t, err)
++			protocols := new(http.Protocols)
++			protocols.SetUnencryptedHTTP2(true)
++			server := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.WriteHeader(http.StatusOK)
++				if mode == "packet-up" && r.Method == http.MethodPost {
++					_, _ = io.Copy(io.Discard, r.Body)
++					return
++				}
++				_, _ = w.Write([]byte("hi"))
++				w.(http.Flusher).Flush()
++				<-r.Context().Done()
++			})}
++			go func() { _ = server.Serve(ln) }()
++			defer func() { _ = server.Close() }()
++
++			var tlsFreed atomic.Int64
++			client, err := NewClient(&Config{Host: "example.com", Path: "/", Mode: mode, ReuseConfig: &ReuseConfig{HMaxRequestTimes: "1"}}, func() http.RoundTripper {
++				return NewTransport(func(ctx context.Context) (net.Conn, error) {
++					var d net.Dialer
++					return d.DialContext(ctx, "tcp", ln.Addr().String())
++				}, func(_ context.Context, raw net.Conn, _ bool) (net.Conn, error) {
++					conn := &heavyConn{Conn: raw, state: make([]byte, 32<<10)}
++					runtime.AddCleanup(conn, func(int) { tlsFreed.Add(1) }, 0)
++					return conn, nil
++				}, nil, []string{"h2"}, 0, 0)
++			}, nil, false)
++			require.NoError(t, err)
++			defer func() { _ = client.Close() }()
++
++			for i := 0; i < conns; i++ {
++				conn, err := client.Dial(context.Background())
++				require.NoError(t, err)
++				_, err = conn.Write([]byte("hello"))
++				require.NoError(t, err)
++				_, err = io.ReadFull(conn, make([]byte, 2))
++				require.NoError(t, err)
++				require.NoError(t, conn.Close())
++			}
++
++			require.Eventually(t, func() bool {
++				runtime.GC()
++				return tlsFreed.Load() == conns
++			}, 5*time.Second, 50*time.Millisecond, "closed connections are still held")
++		})
++	}
++}
+diff --git a/transport/xhttp/packet_up_close_race_test.go b/transport/xhttp/packet_up_close_race_test.go
+new file mode 100644
+index 00000000..c61d8a12
+--- /dev/null
++++ b/transport/xhttp/packet_up_close_race_test.go
+@@ -0,0 +1,55 @@
++package xhttp
++
++import (
++	"context"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/stretchr/testify/require"
++)
++
++type acceptUploads struct{}
++
++func (acceptUploads) RoundTrip(r *http.Request) (*http.Response, error) {
++	if err := r.Context().Err(); err != nil {
++		return nil, err
++	}
++	if r.Body != nil {
++		_, _ = io.Copy(io.Discard, r.Body)
++	}
++	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
++}
++
++// Close while another goroutine writes, as the relay does: Write ends with an
++// error, soon, and nothing panics.
++func TestPacketUpCloseDuringWrite(t *testing.T) {
++	cfg := &Config{Host: "example.com", Path: "/xhttp", Mode: "packet-up"}
++	for _, interval := range []Range{{}, {Min: 1, Max: 2}} {
++		interval := interval
++		for i := 0; i < 200; i++ {
++			w := newPacketUpWriter(context.Background(), cfg, 64<<10, interval, "session", acceptUploads{})
++			done := make(chan error, 1)
++			go func() {
++				chunk := make([]byte, 16<<10)
++				for {
++					if _, err := w.Write(chunk); err != nil {
++						done <- err
++						return
++					}
++				}
++			}()
++			time.Sleep(time.Duration(i%5) * 200 * time.Microsecond)
++			require.NoError(t, w.Close())
++			select {
++			case <-done:
++			case <-time.After(5 * time.Second):
++				t.Fatal("Write did not return after Close")
++			}
++			_, err := w.Write([]byte("late"))
++			require.ErrorIs(t, err, net.ErrClosed)
++		}
++	}
++}
