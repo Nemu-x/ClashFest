@@ -1,0 +1,194 @@
+ClashFest core patch 0077: a plain UDP DNS query is sent again when there is no answer.
+From Rerowros/veles 753da24 (GPL-3.0), here with a limit and only after the
+first write is over.
+
+One lost packet cost the whole timeout of five seconds and ended in an error.
+The same datagram goes out again after one second and after two. An answer, the
+end of the context and a closed connection stop that.
+
+diff --git a/dns/client.go b/dns/client.go
+index 6362fe7e..9000aa12 100644
+--- a/dns/client.go
++++ b/dns/client.go
+@@ -14,6 +14,14 @@ import (
+ 	D "github.com/miekg/dns"
+ )
+ 
++// udpResendInterval is how long a UDP query waits for its answer before the
++// same datagram goes out again, udpResends how often at most. Without it one
++// lost packet costs the whole timeout and ends in an error.
++const (
++	udpResendInterval = time.Second
++	udpResends        = 2
++)
++
+ type client struct {
+ 	port   string
+ 	host   string
+@@ -58,7 +66,13 @@ func (c *client) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, error)
+ 			UDPSize: dClient.UDPSize,
+ 		}
+ 
+-		msg, _, err := dClient.ExchangeWithConn(m, dConn)
++		var msg *D.Msg
++		var err error
++		if _, packet := conn.(net.PacketConn); packet && network == "udp" {
++			msg, err = exchangeUDP(dConn, m, dClient.Timeout)
++		} else {
++			msg, _, err = dClient.ExchangeWithConn(m, dConn)
++		}
+ 
+ 		// Resolvers MUST resend queries over TCP if they receive a truncated UDP response (with TC=1 set)!
+ 		if msg != nil && msg.Truncated && network == "udp" {
+@@ -86,6 +100,52 @@ func (c *client) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, error)
+ 	}
+ }
+ 
++// exchangeUDP is D.Client.ExchangeWithConn that repeats the query while there is
++// no answer. The ID and the source port stay the same, so whichever answer
++// comes first matches. The repeats end with the exchange, or with conn, which
++// the caller closes when its context ends.
++func exchangeUDP(conn *D.Conn, m *D.Msg, timeout time.Duration) (*D.Msg, error) {
++	if opt := m.IsEdns0(); opt != nil && opt.UDPSize() >= D.MinMsgSize {
++		conn.UDPSize = opt.UDPSize()
++	}
++	query, err := m.Pack()
++	if err != nil {
++		return nil, err
++	}
++	deadline := time.Now().Add(timeout)
++	_ = conn.SetDeadline(deadline)
++	if _, err = conn.Conn.Write(query); err != nil {
++		return nil, err
++	}
++
++	done, stopped := make(chan struct{}), make(chan struct{})
++	defer func() { close(done); <-stopped }()
++	go func() {
++		defer close(stopped)
++		ticker := time.NewTicker(udpResendInterval)
++		defer ticker.Stop()
++		for i := 0; i < udpResends; i++ {
++			select {
++			case <-done:
++				return
++			case <-ticker.C:
++				if _, err := conn.Conn.Write(query); err != nil {
++					return
++				}
++			}
++		}
++	}()
++
++	for {
++		msg, err := conn.ReadMsg()
++		// Ignore replies with mismatched IDs because they might be responses to
++		// earlier queries that timed out.
++		if err != nil || msg.Id == m.Id {
++			return msg, err
++		}
++	}
++}
++
+ func (c *client) ResetConnection() {}
+ 
+ func newClient(addr string, resolver resolver.Resolver, netType string, params map[string]string, proxyAdapter C.ProxyAdapter, proxyName string) *client {
+diff --git a/dns/udp_resend_test.go b/dns/udp_resend_test.go
+new file mode 100644
+index 00000000..698bd53e
+--- /dev/null
++++ b/dns/udp_resend_test.go
+@@ -0,0 +1,93 @@
++package dns
++
++import (
++	"context"
++	"net"
++	"testing"
++	"time"
++
++	D "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// lossyDNS loses the first drop queries and answers the rest. It passes on
++// every datagram that came.
++func lossyDNS(t *testing.T, drop int) (addr string, got chan []byte) {
++	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = pc.Close() })
++	got = make(chan []byte, 32)
++	go func() {
++		buf := make([]byte, 2048)
++		for i := 0; ; i++ {
++			n, from, err := pc.ReadFrom(buf)
++			if err != nil {
++				return
++			}
++			got <- append([]byte(nil), buf[:n]...)
++			q := new(D.Msg)
++			if i < drop || q.Unpack(buf[:n]) != nil {
++				continue
++			}
++			r := new(D.Msg).SetReply(q)
++			r.Answer = []D.RR{&D.A{Hdr: D.RR_Header{Name: q.Question[0].Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: 60}, A: net.IPv4(192, 0, 2, 1)}}
++			// the answer to another query comes first and is not taken
++			other := r.Copy()
++			other.Id++
++			for _, msg := range []*D.Msg{other, r} {
++				out, _ := msg.Pack()
++				_, _ = pc.WriteTo(out, from)
++			}
++		}
++	}()
++	return pc.LocalAddr().String(), got
++}
++
++func askLossy(ctx context.Context, addr string) (*D.Msg, time.Duration, error) {
++	start := time.Now()
++	m, err := newClient(addr, nil, "", nil, nil, "").ExchangeContext(ctx, new(D.Msg).SetQuestion("example.com.", D.TypeA))
++	return m, time.Since(start), err
++}
++
++func TestUDPQueryIsResent(t *testing.T) {
++	addr, got := lossyDNS(t, udpResends)
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	m, took, err := askLossy(ctx, addr)
++	require.NoError(t, err)
++	require.Len(t, m.Answer, 1)
++	require.Less(t, took, udpResends*udpResendInterval+900*time.Millisecond)
++	first := <-got
++	for i := 0; i < udpResends; i++ {
++		require.Equal(t, first, <-got)
++	}
++}
++
++func TestAnsweredUDPQueryIsNotResent(t *testing.T) {
++	addr, got := lossyDNS(t, 0)
++	_, took, err := askLossy(context.Background(), addr)
++	require.NoError(t, err)
++	require.Less(t, took, udpResendInterval)
++	time.Sleep(udpResendInterval + 300*time.Millisecond)
++	require.Len(t, got, 1)
++}
++
++// A caller that gave up, as after a network change, leaves nothing behind.
++func TestCanceledUDPQueryIsNotResent(t *testing.T) {
++	addr, got := lossyDNS(t, 32)
++	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++	defer cancel()
++	_, _, err := askLossy(ctx, addr)
++	require.ErrorIs(t, err, context.DeadlineExceeded)
++	time.Sleep(udpResendInterval + 300*time.Millisecond)
++	require.Len(t, got, 1)
++}
++
++// A server that never answers gets a few datagrams, not an endless stream.
++func TestUDPResendsAreLimited(t *testing.T) {
++	addr, got := lossyDNS(t, 32)
++	_, took, err := askLossy(context.Background(), addr)
++	require.Error(t, err)
++	require.Less(t, took, 6*time.Second)
++	require.Len(t, got, 1+udpResends)
++}

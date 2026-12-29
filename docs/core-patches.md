@@ -1365,6 +1365,15 @@ for groups without any proxy (`empty-fallback`), as in upstream.
 Origin: Rerowros/veles 753da24 (P54), only these parts. Tests: `adapter/outboundgroup`, also with the race detector.
 Delete when upstream has the change.
 
+### 0077 DNS: a lost UDP query is sent again
+
+A plain UDP query was sent once, so one lost packet, common right after a switch between Wi-Fi and mobile data, cost the
+whole timeout of five seconds and ended in an error. The same datagram goes out again after one second and after two, no
+more. An answer, a caller that gave up and a closed connection end that, so nothing is repeated in the background.
+
+Origin: Rerowros/veles 753da24 (P57); the limit is ours. Tests: `dns`, also with the race detector. Delete when upstream
+repeats queries.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
