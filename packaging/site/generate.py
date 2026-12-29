@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Generates the ClashFest landing page (GitHub Pages).
+"""Generates the ClashFest landing page (GitHub Pages) in English, Russian and Chinese.
 
 Run by .github/workflows/site.yml on every release publish/edit. Pulls the recent
 releases via `gh` (GH_TOKEN provided by the workflow) so the page always shows the
 latest version, release notes and the current dev build without manual edits.
-Self-contained output: inline CSS/JS, no external assets except the logo copied
-alongside.
+
+  texts.py    every text of the page, per language
+  style.css   styles, inlined into each page
+  fonts/      Manrope (OFL, see licenses/Manrope-OFL.txt)
 
 Usage: python3 packaging/site/generate.py --out site
+Needs: gh, Pillow (screenshots, share image), segno (QR code)
 """
 
 import argparse
@@ -19,11 +22,36 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-REPO = "Nemu-x/ClashFest"
-DL = f"https://github.com/{REPO}/releases/latest/download"
-DEV_TAG = "dev-latest"
-DEV_PAGE = f"https://github.com/{REPO}/releases/tag/{DEV_TAG}"
+import segno
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from texts import LANGS, TEXTS
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+REPO = "Nemu-x/ClashFest"
+GITHUB = f"https://github.com/{REPO}"
+SITE = "https://nemu-x.github.io/ClashFest/"
+DL = f"{GITHUB}/releases/latest/download"
+FDROID = "https://f-droid.org/packages/com.nemu.clashfest.clash.alpha/"
+DEV_TAG = "dev-latest"
+SCREENSHOTS = {  # name on the page: (file, width of the output)
+    "off": ("home_off.png", 591),
+    "on": ("home_on.png", 591),
+    "nodes": ("proxy_picker.png", 640),
+    "profiles": ("profiles.png", 640),
+    "routing": ("routing.png", 640),
+    "tv": ("tv_home.png", 1280),
+}
+MONTHS = {
+    "en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(),
+    "ru": "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(),
+}
+
+esc = html.escape
+
+
+# ---------- data ----------
 
 def gh_json(*args):
     out = subprocess.run(["gh", *args], capture_output=True, text=True, check=True,
@@ -31,265 +59,367 @@ def gh_json(*args):
     return json.loads(out)
 
 
-def gh_releases(limit=5):
+def gh_releases(limit=6):
     try:
         rels = gh_json("release", "list", "--repo", REPO, "--limit", str(limit),
                        "--exclude-pre-releases", "--exclude-drafts",
-                       "--json", "tagName,publishedAt,name")
-    except Exception:
+                       "--json", "tagName,publishedAt")
+    except Exception as error:
+        print(f"::warning::release feed unavailable: {error}")
         return []
     for r in rels:
         # One broken release must not blank the whole feed.
         try:
-            r["body"] = gh_json("release", "view", r["tagName"], "--repo", REPO,
-                                "--json", "body").get("body", "")
+            r.update(gh_json("release", "view", r["tagName"], "--repo", REPO, "--json", "body,assets"))
         except Exception:
-            r["body"] = ""
+            r.update(body="", assets=[])
     return rels
 
 
 def gh_dev_build():
     """The rolling dev pre-release: asset names carry the commit sha, so resolve them live."""
     try:
-        rel = gh_json("release", "view", DEV_TAG, "--repo", REPO,
-                      "--json", "assets,publishedAt,body")
+        rel = gh_json("release", "view", DEV_TAG, "--repo", REPO, "--json", "assets,publishedAt,body")
     except Exception:
         return None
     assets = {}
     dates = []
     for a in rel.get("assets", []):
-        name = a.get("name", "")
-        m = re.search(r"-alpha-(arm64-v8a|armeabi-v7a|universal|x86_64|x86)\.apk$", name)
+        m = re.search(r"-alpha-(arm64-v8a|armeabi-v7a|universal|x86_64|x86)\.apk$", a.get("name", ""))
         if m:
-            assets[m.group(1)] = a.get("url") or a.get("browserDownloadUrl") or \
-                f"https://github.com/{REPO}/releases/download/{DEV_TAG}/{name}"
+            assets[m.group(1)] = a["url"]
             dates.append(a.get("updatedAt") or a.get("createdAt") or "")
+    if not assets:
+        return None
     sha = re.search(r"\*\*Commit:\*\* `([0-9a-f]{7,})`", rel.get("body") or "")
     # The rolling release is edited in place, so its publishedAt is the day it was first
     # created; the assets' timestamps are the real build date.
-    date = max(dates) if any(dates) else rel.get("publishedAt", "")
-    return {"assets": assets, "sha": sha.group(1) if sha else "", "date": date}
+    return {"assets": assets, "sha": sha.group(1) if sha else "", "date": max(dates) or rel.get("publishedAt", "")}
 
 
-def md_lite(text):
-    """Tiny, safe markdown subset for release notes: headings, bullets, links, code."""
-    out = []
-    in_list = False
-    in_code = False
-    for raw in text.splitlines():
-        if raw.strip().startswith("```"):
-            if in_code:
-                out.append("</pre>")
-            else:
-                out.append("<pre>")
-            in_code = not in_code
-            continue
-        if in_code:
-            out.append(html.escape(raw))
-            continue
-        line = html.escape(raw.rstrip())
-        line = re.sub(r"`([^`]+)`", r"<code>\1</code>", line)
-        line = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", line)
-        line = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r'<a href="\2">\1</a>', line)
-        line = re.sub(r"(?<!href=\")(https?://github\.com/\S+)", r'<a href="\1">\1</a>', line)
-        line = re.sub(r"(?<![\w/])#(\d{2,5})\b",
-                      rf'<a href="https://github.com/{REPO}/issues/\1">#\1</a>', line)
-        if re.match(r"^\s*[-*] ", line):
-            if not in_list:
-                out.append("<ul>")
-                in_list = True
-            out.append("<li>" + re.sub(r"^\s*[-*] ", "", line) + "</li>")
-            continue
-        if in_list:
-            out.append("</ul>")
-            in_list = False
-        if line.startswith("### "):
-            out.append(f"<h4>{line[4:]}</h4>")
-        elif line.startswith("## "):
-            out.append(f"<h4>{line[3:]}</h4>")
-        elif line.strip():
-            out.append(f"<p>{line}</p>")
-    if in_list:
-        out.append("</ul>")
-    if in_code:
-        out.append("</pre>")
-    return "\n".join(out)
+# ---------- text ----------
 
-
-def fmt_date(iso):
+def fmt_date(iso, lang):
     try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00")).strftime("%d %b %Y")
-    except Exception:
+        d = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
         return ""
+    if lang == "zh":
+        return f"{d.year}年{d.month}月{d.day}日"
+    return f"{d.day} {MONTHS[lang][d.month - 1]} {d.year}"
 
 
-def copy_logo(src: Path, dst: Path):
-    """Ship a small logo: the repo PNG is print-sized, the page needs ~256 px."""
-    try:
-        from PIL import Image  # optional; the workflow installs pillow
-        with Image.open(src) as im:
-            im = im.convert("RGBA")
-            im.thumbnail((256, 256))
-            im.save(dst, optimize=True)
-            return
-    except Exception:
-        shutil.copyfile(src, dst)
+def fmt_size(size, lang):
+    return f"{size / 1_000_000:.0f} {'МБ' if lang == 'ru' else 'MB'}"
 
 
-CSS = """
-:root{--bg:#14120f;--panel:#1e1c1a;--panel2:#181614;--text:#f2efe8;--muted:#a39e96;
---accent:#c9a86c;--accent-dim:rgba(201,168,108,.18);--line:rgba(255,255,255,.09);--radius:14px}
-*{box-sizing:border-box}body{margin:0;background:
-radial-gradient(1200px 500px at 70% -10%,rgba(201,168,108,.08),transparent 60%),var(--bg);
-color:var(--text);font:16px/1.6 system-ui,'Segoe UI',sans-serif}
-.wrap{max-width:960px;margin:0 auto;padding:48px 20px 80px}
-header{display:flex;align-items:center;gap:18px;margin-bottom:8px;position:relative}
-.hdrlinks{position:absolute;top:0;right:0;display:flex;gap:10px}
-.hdrlinks a{display:flex;align-items:center;justify-content:center;width:40px;height:40px;
-border-radius:12px;background:var(--panel);border:1px solid var(--line);color:var(--accent)}
-.hdrlinks a:hover{background:var(--accent-dim);border-color:var(--accent)}
-.hdrlinks svg{width:20px;height:20px;fill:currentColor}
-header img{width:72px;height:72px;border-radius:18px}
-h1{margin:0;font-size:2rem}h1 small{display:block;font-size:.95rem;color:var(--muted);font-weight:400}
-.badge{display:inline-flex;gap:8px;align-items:center;background:var(--accent-dim);
-border:1px solid var(--accent);color:var(--accent);border-radius:999px;padding:4px 14px;
-font-weight:600;margin:14px 0 4px}
-h2{margin:44px 0 14px;font-size:1.25rem;border-bottom:1px solid var(--line);padding-bottom:8px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px}
-.card h3{margin:0 0 6px;font-size:1.02rem;display:flex;gap:8px;align-items:center}
-.card p{margin:0 0 10px;color:var(--muted);font-size:.88rem}
-.card a{display:flex;align-items:center;gap:8px;color:var(--accent);text-decoration:none;padding:3px 0;font-size:.92rem}
-.card a:hover{text-decoration:underline}
-.card.primary{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-dim) inset}
-.card a.btn{display:inline-flex;align-items:center;gap:8px;background:var(--accent);color:#14120f;
-border-radius:10px;padding:8px 14px;font-weight:600;text-decoration:none;margin:4px 0 8px;font-size:1rem}
-.card a.btn:hover{filter:brightness(1.08);text-decoration:none}
-pre{position:relative;background:var(--panel2);border:1px solid var(--line);border-radius:10px;
-padding:14px;overflow-x:auto;font-size:.85rem;line-height:1.55;color:#e8e2d6}
-.rel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
-padding:18px 20px;margin-bottom:14px}
-.rel h3{margin:0;display:flex;justify-content:space-between;align-items:baseline;font-size:1.05rem}
-.rel h3 span{color:var(--muted);font-size:.85rem;font-weight:400}
-.rel .notes{color:#d9d4c9;font-size:.92rem}.rel .notes h4{margin:12px 0 4px;color:var(--text)}
-.rel .notes ul{margin:6px 0;padding-left:22px}.rel .notes code{background:var(--panel2);
-padding:1px 6px;border-radius:6px;font-size:.85em}
-.rel .notes a{color:var(--accent);word-break:break-all}
-footer{margin-top:56px;color:var(--muted);font-size:.9rem;border-top:1px solid var(--line);padding-top:18px}
-footer a{color:var(--accent);text-decoration:none}.muted{color:var(--muted)}
-@media(max-width:560px){header{flex-direction:column;text-align:center}.hdrlinks{position:static;justify-content:center}}
+def inline(text):
+    """Inline Markdown to HTML. Code spans and links are set aside so nothing else touches them."""
+    kept = []
+
+    def keep(fragment):
+        kept.append(fragment)
+        return f"\0{len(kept) - 1}\0"
+
+    def link(m):
+        return keep(f'<a href="{m[2]}">{inline_marks(m[1])}</a>')
+
+    def bare(m):
+        url = m[0]
+        short = re.sub(rf"^https://github\.com/{REPO}/(pull|issues)/(\d+)$", r"#\2", url)
+        short = re.sub(rf"^https://github\.com/{REPO}/compare/", "", short)
+        return keep(f'<a href="{url}">{short}</a>')
+
+    def inline_marks(s):
+        s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+        return re.sub(r"(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])", r"<em>\1</em>", s)
+
+    s = esc(text, quote=False).replace('"', "&quot;")
+    s = re.sub(r"`([^`]+)`", lambda m: keep(f"<code>{m[1]}</code>"), s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", link, s)
+    s = re.sub(r"https?://[^\s<)]+[^\s<).,;:]", bare, s)
+    s = re.sub(r"(?<![\w/&])#(\d{2,5})\b", rf'<a href="{GITHUB}/issues/\1">#\1</a>', s)
+    s = inline_marks(s)
+    while "\0" in s:
+        s = re.sub(r"\0(\d+)\0", lambda m: kept[int(m[1])], s)
+    return s
+
+
+def markdown(text):
+    """Small, safe Markdown subset for release notes: headings, lists, quotes, code, rules, paragraphs."""
+    out = []
+    block = []  # lines of the paragraph, list item or quote being collected
+    kind = None
+
+    def flush():
+        nonlocal block, kind
+        if block:
+            body = inline(" ".join(block))
+            out.append({"li": f"<li>{body}</li>", "quote": f"<blockquote>{body}</blockquote>"}.get(kind, f"<p>{body}</p>"))
+        block, kind = [], None
+
+    lines = iter(re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines())
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("```"):
+            flush()
+            code = []
+            for raw in lines:
+                if raw.strip().startswith("```"):
+                    break
+                code.append(raw)
+            out.append(f"<pre>{esc(chr(10).join(code))}</pre>")
+        elif not line:
+            flush()
+        elif re.fullmatch(r"([-*_])\1{2,}", line):
+            flush()
+            out.append("<hr>")
+        elif m := re.match(r"#{1,6} +(.+)", line):
+            flush()
+            out.append(f"<h4>{inline(m[1])}</h4>")
+        elif m := re.match(r"(?:[-*+]|\d+\.) +(.+)", line):
+            flush()
+            kind, block = "li", [m[1]]
+        elif line.startswith(">"):
+            if kind != "quote":
+                flush()
+            kind = "quote"
+            block.append(line.lstrip("> "))
+        else:
+            block.append(line)  # a wrapped line continues the block it is in
+    flush()
+    joined = "\n".join(out)
+    return re.sub(r"(?:<li>.*?</li>\n?)+", lambda m: f"<ul>{m[0]}</ul>", joined, flags=re.S)
+
+
+def teaser(body):
+    """First plain sentence(s) of the notes, or the names of the first sections."""
+    for line in body.splitlines():
+        line = line.strip()
+        if line and not re.match(r"[#>\-*`|<\d]", line):
+            return re.sub(r"[*`]", "", re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line))
+        if line.startswith("#"):
+            break
+    heads = [re.sub(r"[*`]", "", h) for h in re.findall(r"^#{2,3} +(.+)$", body, flags=re.M)]
+    heads = [re.sub(r"^\W+", "", h) for h in heads if "What's Changed" not in h]
+    return ", ".join(heads[:3])
+
+
+# ---------- images ----------
+
+def build_images(out):
+    img = out / "img"
+    img.mkdir(parents=True, exist_ok=True)
+    sizes = {}
+    for name, (file, width) in SCREENSHOTS.items():
+        with Image.open(ROOT / "docs" / "screenshots" / file) as im:
+            im = im.convert("RGB")
+            im.thumbnail((width, 4000), Image.LANCZOS)
+            im.save(img / f"{name}.webp", quality=84, method=6)
+            sizes[name] = im.size
+    with Image.open(ROOT / "app/src/main/ic_launcher-web.png") as im:
+        icon = im.convert("RGBA")
+    icon.resize((192, 192), Image.LANCZOS).save(out / "logo.png", optimize=True)
+
+    # Picture for link previews in chats.
+    card = Image.new("RGB", (1200, 630), "#0e0d0e")
+    glow = Image.new("L", card.size, 0)
+    ImageDraw.Draw(glow).ellipse((700, 0, 1210, 510), fill=150)
+    card.paste("#c2185b", mask=glow.filter(ImageFilter.GaussianBlur(130)))
+    with Image.open(ROOT / "docs/screenshots/home_on.png") as im:
+        phone = im.convert("RGB").resize((330, 715), Image.LANCZOS)
+    mask = Image.new("L", phone.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, *phone.size), 44, fill=255)
+    card.paste(phone, (790, 70), mask)
+    small = icon.resize((120, 120), Image.LANCZOS)
+    mask = Image.new("L", small.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, *small.size), 30, fill=255)
+    card.paste(small, (80, 90), mask)
+    draw = ImageDraw.Draw(card)
+    font = ImageFont.truetype(str(ROOT / "design/src/main/res/font/manrope.ttf"), 92)
+    font.set_variation_by_axes([700])
+    draw.text((76, 250), "ClashFest", font=font, fill="#f6f1f3")
+    font = ImageFont.truetype(str(ROOT / "design/src/main/res/font/manrope.ttf"), 38)
+    font.set_variation_by_axes([500])
+    draw.multiline_text((80, 385), "Mihomo on your\nphone and TV", font=font, fill="#ffafc8", spacing=12)
+    card.save(out / "og.png", optimize=True)
+    return sizes
+
+
+# ---------- page ----------
+
+EYES = "".join(
+    f'<g transform="translate({x} {y}) rotate(-14) scale(.7)"><ellipse rx="66" ry="34" cy="4" fill="#403530"/>'
+    '<g class="eye"><circle r="46" cy="-6" fill="#f6ead8"/><circle r="33" cy="-2" fill="#6b3f1d"/>'
+    '<circle r="20" cy="-2" fill="#120c09"/><circle r="9" cx="12" cy="-15" fill="#fff"/>'
+    '<path d="M-50-20Q0-46 50-20V-60H-50Z" fill="#403530"/>'
+    '<path d="M-46-20Q0-46 46-20" fill="none" stroke="#16100d" stroke-width="9" stroke-linecap="round"/></g></g>'
+    for x, y in ((388, 402), (563, 354))
+)
+
+
+def render(lang, rels, dev, sizes):
+    t = TEXTS[lang]
+    base = "" if lang == "en" else "../"
+    suffix = "" if lang == "en" else f"-{lang}"
+    path = {code: "" if code == "en" else f"{code}/" for code in LANGS}
+    latest = rels[0] if rels else None
+    assets = {a["name"]: a["size"] for a in latest["assets"]} if latest else {}
+
+    def wiki(page):
+        return f"{GITHUB}/wiki/{page}{suffix}"
+
+    def img(name, alt="", lazy=True, cls=""):
+        w, h = sizes[name]
+        return (f'<img src="{base}img/{name}.webp" width="{w}" height="{h}" alt="{esc(alt)}"'
+                + (f' class="{cls}"' if cls else "") + (' loading="lazy"' if lazy else "") + ">")
+
+    langs = "".join(
+        f'<a href="{base}{path[code] or "./"}" lang="{tag}" hreflang="{tag}" title="{name}"'
+        + (' aria-current="true"' if code == lang else "") + f'>{ {"en": "EN", "ru": "RU", "zh": "中文"}[code] }</a>'
+        for code, (name, tag) in LANGS.items()
+    )
+    alternates = "".join(
+        f'<link rel="alternate" hreflang="{tag}" href="{SITE}{path[code]}">' for code, (_, tag) in LANGS.items()
+    ) + f'<link rel="alternate" hreflang="x-default" href="{SITE}">'
+
+    shots = "".join(
+        f"<figure><div>{img(name, title)}</div><figcaption><h3>{esc(title)}</h3><p>{esc(text)}</p></figcaption></figure>"
+        for name, (title, text) in zip(("nodes", "profiles", "routing"), t["shots"], strict=True)
+    )
+    desync = f"https://nemux.dev/{path[lang]}desync/"
+    features = "".join(
+        f"<div><dt>{esc(title)}</dt><dd>{esc(text)}"
+        + (f' <a href="{desync}">{esc(t["desync_link"])}</a>' if i == 0 else "") + "</dd></div>"
+        for i, (title, text) in enumerate(t["features"])
+    )
+    files = "".join(
+        f'<li><a href="{DL}/clashfest-alpha-{abi}.apk"><span><b>{esc(title)}</b><small>{esc(text)}</small></span>'
+        f'<small class="size">{fmt_size(assets[f"clashfest-alpha-{abi}.apk"], lang) if f"clashfest-alpha-{abi}.apk" in assets else ""}</small>'
+        '<svg class="get" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 17h12"/></svg></a></li>'
+        for abi, (title, text) in t["devices"].items()
+    )
+    qr = segno.make(SITE + path[lang], error="m").svg_inline(omitsize=True, border=0, dark="#0e0d0e")
+
+    dev_html = ""
+    if dev:
+        links = "".join(f'<a href="{esc(url)}">{abi}</a>' for abi, url in dev["assets"].items())
+        build = " · ".join(filter(None, [esc(dev["sha"]), fmt_date(dev["date"], lang)]))
+        dev_html = (f'<details class="dev"><summary>{esc(t["dev"])}</summary><p>{esc(t["dev_note"])} {build}</p>'
+                    f'<p class="links">{links}<a href="{GITHUB}/releases/tag/{DEV_TAG}">{esc(t["dev_changes"])}</a></p></details>')
+
+    def version(rel):
+        return esc(rel["tagName"].lstrip("v"))
+
+    def notes(rel):
+        # The teaser is already on the page, right above the full notes.
+        first, _, rest = rel["body"].lstrip().partition("\n")
+        return markdown(rest if first.strip() == teaser(rel["body"]) else rel["body"])
+
+    if latest:
+        news = (f'<article class="latest"><h3>ClashFest {version(latest)}<span class="date">{fmt_date(latest["publishedAt"], lang)}</span></h3>'
+                f'<p class="teaser" lang="en">{esc(teaser(latest["body"]))}</p>'
+                f'<details><summary>{esc(t["rel_full"])}</summary><div class="notes" lang="en">{notes(latest)}</div></details></article>')
+        news += "".join(
+            f'<details class="old"><summary><b>{version(r)}</b><span class="teaser" lang="en">{esc(teaser(r["body"]))}</span>'
+            f'<span class="date">{fmt_date(r["publishedAt"], lang)}</span></summary>'
+            f'<div class="notes" lang="en">{notes(r)}</div></details>' for r in rels[1:]
+        )
+        release_fact = f'<a href="#news">{version(latest)}</a>, {fmt_date(latest["publishedAt"], lang)} · '
+    else:
+        news = f'<p class="muted">{esc(t["rel_none"])}</p>'
+        release_fact = ""
+
+    css = (HERE / "style.css").read_text(encoding="utf-8").replace("BASE", base)
+    font = "cyrillic" if lang == "ru" else "latin"
+    return f"""<!doctype html>
+<html lang="{LANGS[lang][1]}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{esc(t["title"])}</title>
+<meta name="description" content="{esc(t["description"])}">
+<meta name="theme-color" content="#0e0d0e">
+<link rel="canonical" href="{SITE}{path[lang]}">
+{alternates}
+<link rel="icon" href="{base}logo.png">
+<link rel="preload" href="{base}fonts/manrope-{font}-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<meta property="og:type" content="website">
+<meta property="og:title" content="{esc(t["title"])}">
+<meta property="og:description" content="{esc(t["description"])}">
+<meta property="og:url" content="{SITE}{path[lang]}">
+<meta property="og:image" content="{SITE}og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<style>{css}</style>
+</head>
+<body>
+<header class="wrap top">
+<a class="name" href="./">ClashFest</a>
+<a class="ext" href="{wiki("Home")}">{esc(t["wiki"])}</a>
+<a class="ext" href="{GITHUB}">GitHub</a>
+<a class="ext" href="https://t.me/nemux_dev">Telegram</a>
+<nav class="langs" aria-label="{esc(t["language"])}">{langs}</nav>
+</header>
+<main>
+<div class="wrap hero">
+<div>
+<div class="sloth"><img src="{base}logo.png" width="96" height="96" alt=""><svg class="eyes" viewBox="0 0 1024 1024" aria-hidden="true">{EYES}</svg></div>
+<h1>{esc(t["h1"])}</h1>
+<p class="lead">{esc(t["lead"])}</p>
+<div class="actions"><a class="btn" href="{DL}/clashfest-alpha-arm64-v8a.apk">{esc(t["download"])}</a><a href="{FDROID}">{esc(t["fdroid"])}</a><a href="#download">{esc(t["other"])}</a></div>
+<p class="facts">{release_fact}{esc(t["min"])}</p>
+</div>
+<div class="demo">
+<label class="phone">{img("off", lazy=False)}{img("on", lazy=False, cls="on")}<span class="ring"></span><input type="checkbox" role="switch" aria-label="{esc(t["demo"])}" autocomplete="off"></label>
+<p class="hint" aria-hidden="true">{esc(t["press"])}</p>
+</div>
+</div>
+<section><div class="wrap"><h2>{esc(t["tour"])}</h2><div class="shots">{shots}</div></div></section>
+<section><div class="wrap tv"><div><h2>{esc(t["tv_title"])}</h2><p>{esc(t["tv"])}</p><a href="{wiki("Companion-Remote")}">{esc(t["tv_link"])}</a></div>{img("tv", "ClashFest, Android TV")}</div></section>
+<section><div class="wrap"><h2>{esc(t["more"])}</h2><dl class="features">{features}</dl></div></section>
+<section id="download"><div class="wrap"><h2>{esc(t["dl_title"])}</h2><p class="muted" style="margin-top:.6rem">{esc(t["dl_lead"])}</p>
+<div class="dl"><ul class="files">{files}</ul><div class="qr">{qr}{esc(t["qr"])}</div></div>
+<div class="notes-dl"><p><a href="{FDROID}">{esc(t["fdroid"])}</a>. {esc(t["fdroid_note"])}</p>{dev_html}</div></div></section>
+<section id="news"><div class="wrap"><h2>{esc(t["rel_title"])}</h2>{f'<p class="muted" style="margin-top:.6rem">{esc(t["rel_note"])}</p>' if t["rel_note"] else ""}
+{news}
+<p class="all"><a href="{GITHUB}/releases">{esc(t["rel_all"])}</a></p></div></section>
+</main>
+<footer><div class="wrap">
+<a href="{wiki("Getting-Started")}">{esc(t["guide"])}</a>
+<a href="{wiki("Operator-API")}">{esc(t["providers"])}</a>
+<a href="{GITHUB}/blob/HEAD/PRIVACY_POLICY{".ru" if lang == "ru" else ""}.md">{esc(t["privacy"])}</a>
+<a href="https://t.me/nemux_dev">Telegram</a>
+<a href="{GITHUB}">GitHub</a>
+<span>GPL-3.0</span>
+<a class="by" href="https://nemux.dev/{path[lang]}">{esc(t["by"])}</a>
+</div></footer>
+</body>
+</html>
 """
-
-ICON_WIKI = ('<svg viewBox="0 0 24 24"><path d="M6 2h11a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 '
-             '2 0 0 1 2-2zm0 2v16h11V4H6zm2 3h7v2H8V7zm0 4h7v2H8v-2z"/></svg>')
-ICON_TG = ('<svg viewBox="0 0 24 24"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 '
-           '13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 '
-           '1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>')
-ICON_GH = ('<svg viewBox="0 0 24 24"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 '
-           '11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756'
-           '-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 '
-           '1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469'
-           '-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 '
-           '3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 '
-           '3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 '
-           '2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>')
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="site")
-    ap.add_argument("--logo", default="design/ClashFest.png")
-    args = ap.parse_args()
-    out = Path(args.out)
+    out = Path(ap.parse_args().out)
     out.mkdir(parents=True, exist_ok=True)
-    copy_logo(Path(args.logo), out / "logo.png")
 
+    for lang, texts in TEXTS.items():
+        if texts.keys() != TEXTS["en"].keys():
+            raise SystemExit(f"texts.py: keys of '{lang}' differ from 'en': {texts.keys() ^ TEXTS['en'].keys()}")
+
+    sizes = build_images(out)
+    shutil.copytree(HERE / "fonts", out / "fonts", dirs_exist_ok=True)
     rels = gh_releases()
-    latest = rels[0] if rels else None
-    ver = latest["tagName"].lstrip("v") if latest else "—"
-    date = fmt_date(latest["publishedAt"]) if latest else ""
     dev = gh_dev_build()
-
-    releases_html = "".join(
-        f'<div class="rel"><h3>{html.escape(r.get("name") or r["tagName"])}'
-        f'<span>{fmt_date(r["publishedAt"])}</span></h3>'
-        f'<div class="notes">{md_lite(r.get("body") or "")}</div></div>'
-        for r in rels
-    ) or '<p class="muted">Release feed unavailable.</p>'
-
-    if dev and dev["assets"]:
-        sha = f" · {html.escape(dev['sha'])}" if dev["sha"] else ""
-        dev_links = "".join(
-            f'<a href="{html.escape(dev["assets"][k])}">{label}</a>'
-            for k, label in (("arm64-v8a", "arm64-v8a"), ("armeabi-v7a", "armeabi-v7a"),
-                             ("universal", "universal"), ("x86_64", "x86_64"), ("x86", "x86"))
-            if k in dev["assets"]
-        )
-        dev_html = (f'<div class="card"><h3>🧪 Dev build</h3>'
-                    f'<p>Automatic build from <code>dev</code>{sha} · {fmt_date(dev["date"])}. '
-                    f'Debug-signed: install alongside, not over, the release.</p>{dev_links}'
-                    f'<a href="{DEV_PAGE}">What changed →</a></div>')
-    else:
-        dev_html = ""
-
-    page = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ClashFest — downloads</title>
-<meta name="description" content="ClashFest — Clash Meta (Mihomo) client for Android phones and Android TV. Downloads and release notes.">
-<link rel="icon" href="logo.png">
-<style>{CSS}</style></head><body><div class="wrap">
-<header>
-<div class="hdrlinks">
-<a href="https://github.com/{REPO}/wiki" title="Wiki / Docs" aria-label="Wiki / Docs">{ICON_WIKI}</a>
-<a href="https://t.me/nemux_dev" title="Telegram group" aria-label="Telegram group">{ICON_TG}</a>
-<a href="https://github.com/{REPO}" title="GitHub" aria-label="GitHub">{ICON_GH}</a>
-</div>
-<img src="logo.png" alt="ClashFest">
-<div><h1>ClashFest<small>Clash Meta (Mihomo) client for Android — phone &amp; Android TV</small></h1>
-<div class="badge">🦥 latest: v{html.escape(ver)}{' · ' + date if date else ''}</div></div></header>
-
-<h2>Downloads</h2>
-<div class="grid">
-<div class="card primary"><h3>📱 Phone &amp; tablet</h3>
-<p>Every Android phone made in the last decade is 64-bit ARM. Not sure? Take this one.</p>
-<a class="btn" href="{DL}/clashfest-alpha-arm64-v8a.apk">⬇ Download APK (arm64-v8a)</a>
-<a href="{DL}/clashfest-alpha-armeabi-v7a.apk">32-bit ARM (armeabi-v7a) — very old phones, some TV boxes</a></div>
-<div class="card"><h3>📺 Android TV, emulators, Chromebooks</h3>
-<p>Pick by CPU, or take the universal build that carries all of them.</p>
-<a href="{DL}/clashfest-alpha-universal.apk">Universal (all ABIs, largest)</a>
-<a href="{DL}/clashfest-alpha-x86_64.apk">x86_64 — emulators, Chromebooks, x86 TV boxes</a>
-<a href="{DL}/clashfest-alpha-x86.apk">x86 — 32-bit Intel</a></div>
-{dev_html}
-</div>
-<p class="muted">Links always point at the newest release. Minimum Android 6.0; the app checks for updates itself under <b>Settings → About &amp; updates</b>.</p>
-
-<h2>What it does</h2>
-<div class="grid">
-<div class="card"><h3>🧭 Your subscription, untouched</h3>
-<p>Your own rules, DNS and scripts live next to the subscription and survive every update. Proxy groups show the icons the provider set.</p></div>
-<div class="card"><h3>🧩 Desync for services</h3>
-<p>YouTube, Discord and others can go directly, without a server: the app measures which strategy really delivers data and remembers it per network.</p></div>
-<div class="card"><h3>🕶 Current browser fingerprints</h3>
-<p>Generic names mean today's browsers (Chrome 155, Firefox 160). A Compatibility switch brings the older ones back.</p></div>
-<div class="card"><h3>🔋 Light on data and battery</h3>
-<p>Geo databases are downloaded only when a profile uses them, and server checks slow down while the screen is off.</p></div>
-</div>
-<p><a style="color:var(--accent)" href="https://github.com/{REPO}/wiki">User guide</a> ·
-<a style="color:var(--accent)" href="https://github.com/{REPO}/wiki/Operator-API">For providers: Operator API</a></p>
-
-<h2>Releases</h2>
-{releases_html}
-
-<footer>🦥 <a href="https://github.com/{REPO}">GitHub</a> ·
-<a href="https://github.com/{REPO}/wiki">Wiki</a> ·
-<a href="https://t.me/nemux_dev">Telegram</a> ·
-<a href="https://github.com/{REPO}/releases">All releases</a> · GPL-3.0</footer>
-</div></body></html>
-"""
-    (out / "index.html").write_text(page, encoding="utf-8")
+    for lang in LANGS:
+        folder = out if lang == "en" else out / lang
+        folder.mkdir(exist_ok=True)
+        (folder / "index.html").write_text(render(lang, rels, dev, sizes), encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
-    print(f"wrote {out / 'index.html'} ({len(page)} bytes, {len(rels)} releases, dev={'yes' if dev_html else 'no'})")
+    print(f"wrote {len(LANGS)} pages to {out} ({len(rels)} releases, dev={'yes' if dev else 'no'})")
 
 
 if __name__ == "__main__":
