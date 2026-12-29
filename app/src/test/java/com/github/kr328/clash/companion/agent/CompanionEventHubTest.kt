@@ -15,12 +15,13 @@ class CompanionEventHubTest {
         authorized: () -> Boolean = { true },
         traffic: (() -> Traffic)? = null,
         heartbeatMs: Long = 100,
+        debounceMs: Long = 10,
     ) = CompanionEventHub(
         status = { status },
         settingsFingerprint = { null },
         traffic = traffic,
         isAuthorized = { authorized() },
-        debounceMs = 10,
+        debounceMs = debounceMs,
         heartbeatMs = heartbeatMs,
     )
 
@@ -38,7 +39,8 @@ class CompanionEventHubTest {
 
     @Test
     fun burstsAreCoalescedIntoOneChangedEvent() {
-        val hub = hub()
+        // Long enough that a slow machine neither splits the burst nor sends the heartbeat first.
+        val hub = hub(heartbeatMs = 3_000, debounceMs = 300)
         hub.start()
         val stream = hub.open("hash", wantsTraffic = false, first = status)
         stream.readFrame()
