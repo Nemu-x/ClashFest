@@ -1,0 +1,211 @@
+ClashFest core patch 0082: XHTTP keeps the end of an upload on Close.
+After getmikan/Citrus 3459bb4f by Nemu-x, fitted to the writer of 0038.
+
+A stream upload was reset while its last chunk was still in the HTTP client, and
+packet-up accepted data after its last flush. Write returns now once the chunk
+is written, and the last flush refuses later writes under the same lock.
+
+diff --git a/common/httputils/upload_pipe.go b/common/httputils/upload_pipe.go
+new file mode 100644
+index 00000000..49dacd9c
+--- /dev/null
++++ b/common/httputils/upload_pipe.go
+@@ -0,0 +1,32 @@
++package httputils
++
++import (
++	"io"
++	"sync"
++)
++
++// NewUploadPipe is a pipe for a request body that the transport sends chunk by
++// chunk: it writes one before it reads the next.
++func NewUploadPipe() (*io.PipeReader, *UploadWriter) {
++	r, w := io.Pipe()
++	return r, &UploadWriter{PipeWriter: w}
++}
++
++// UploadWriter returns from Write once the transport asks for more, so what it
++// has accepted is written to the connection. A plain pipe returns when the
++// transport has only read the data, and a reset right after that drops it.
++type UploadWriter struct {
++	*io.PipeWriter
++	mu sync.Mutex
++}
++
++func (w *UploadWriter) Write(p []byte) (int, error) {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	n, err := w.PipeWriter.Write(p)
++	if err == nil && n > 0 {
++		// an empty write also waits for a read
++		_, _ = w.PipeWriter.Write(nil)
++	}
++	return n, err
++}
+diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
+index 2568007a..5e5f5339 100644
+--- a/transport/xhttp/client.go
++++ b/transport/xhttp/client.go
+@@ -170,6 +170,24 @@ func (c *PacketUpWriter) flush() {
+ 	c.flushLocked()
+ }
+ 
++// flushLast sends what is buffered and refuses later writes, under one lock: a
++// Write in between would be accepted and lost.
++func (c *PacketUpWriter) flushLast() {
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++	defer c.writeCond.Broadcast()
++
++	if c.timer != nil {
++		c.timer.Stop()
++		c.timer = nil
++	}
++
++	c.flushLocked()
++	if c.flushErr == nil {
++		c.flushErr = net.ErrClosed
++	}
++}
++
+ // flushLocked sends the buffered data. The caller holds writeMu.
+ func (c *PacketUpWriter) flushLocked() {
+ 	if c.flushErr != nil {
+@@ -285,7 +303,7 @@ func (c *PacketUpWriter) Close() error {
+ 	ch := make(chan struct{})
+ 	go func() { // flush in the background
+ 		defer close(ch)
+-		c.flush()
++		c.flushLast()
+ 		// wait for the responses of the requests in flight: taking every
+ 		// slot of the window means none is left waiting
+ 		for _, slot := range c.unanswered {
+@@ -518,7 +536,7 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
+ 		Host:   c.cfg.Host,
+ 		Path:   c.cfg.NormalizedPath(),
+ 	}
+-	pr, pw := io.Pipe()
++	pr, pw := httputils.NewUploadPipe()
+ 
+ 	conn := &Conn{writer: pw}
+ 
+@@ -621,7 +639,7 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
+ 		Host:   downloadCfg.Host,
+ 		Path:   downloadCfg.NormalizedPath(),
+ 	}
+-	pr, pw := io.Pipe()
++	pr, pw := httputils.NewUploadPipe()
+ 
+ 	conn := &Conn{writer: pw}
+ 
+diff --git a/transport/xhttp/upload_tail_test.go b/transport/xhttp/upload_tail_test.go
+new file mode 100644
+index 00000000..96c6ed68
+--- /dev/null
++++ b/transport/xhttp/upload_tail_test.go
+@@ -0,0 +1,104 @@
++package xhttp
++
++import (
++	"context"
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/stretchr/testify/require"
++)
++
++type countUploads struct{ sent *atomic.Int64 }
++
++func (c countUploads) RoundTrip(r *http.Request) (*http.Response, error) {
++	if r.Body != nil {
++		n, err := io.Copy(io.Discard, r.Body)
++		if err != nil {
++			return nil, err
++		}
++		c.sent.Add(n)
++	}
++	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
++}
++
++// Everything that Write has accepted goes out, however Close overlaps with it.
++func TestPacketUpCloseLosesNothingAccepted(t *testing.T) {
++	cfg := &Config{Host: "example.com", Path: "/xhttp", Mode: "packet-up"}
++	for i := 0; i < 2000; i++ {
++		var sent atomic.Int64
++		w := newPacketUpWriter(context.Background(), cfg, 1<<20, Range{Min: 1000, Max: 1000}, "session", countUploads{&sent})
++		w.lastSend = time.Now() // so that only Close sends
++		var accepted int64
++		started, done := make(chan struct{}), make(chan struct{})
++		go func() {
++			defer close(done)
++			close(started)
++			for {
++				n, err := w.Write([]byte("0123456789"))
++				if err != nil {
++					return
++				}
++				accepted += int64(n)
++			}
++		}()
++		<-started
++		require.NoError(t, w.Close())
++		<-done
++		require.GreaterOrEqual(t, sent.Load(), accepted, "attempt %d", i)
++	}
++}
++
++// What Write has accepted is on the wire before Close resets the stream.
++func TestStreamUploadTailSurvivesClose(t *testing.T) {
++	const size = 64 << 10
++	for _, mode := range []string{"stream-one", "stream-up"} {
++		mode := mode
++		t.Run(mode, func(t *testing.T) {
++			got := make(chan int64, 1)
++			ln, err := net.Listen("tcp", "127.0.0.1:0")
++			require.NoError(t, err)
++			protocols := new(http.Protocols)
++			protocols.SetUnencryptedHTTP2(true)
++			server := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.WriteHeader(http.StatusOK)
++				w.(http.Flusher).Flush()
++				if r.Method == http.MethodGet {
++					<-r.Context().Done()
++					return
++				}
++				n, _ := io.Copy(io.Discard, r.Body)
++				got <- n
++			})}
++			go func() { _ = server.Serve(ln) }()
++			defer server.Close()
++
++			// the connection is reused, so only the reset of the stream counts
++			client, err := NewClient(&Config{Host: "example.com", Path: "/", Mode: mode,
++				ReuseConfig: &ReuseConfig{MaxConnections: "1"}}, func() http.RoundTripper {
++				return NewTransport(func(ctx context.Context) (net.Conn, error) {
++					return new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
++				}, func(_ context.Context, c net.Conn, _ bool) (net.Conn, error) { return c, nil }, nil, []string{"h2"}, 0, 0)
++			}, nil, false)
++			require.NoError(t, err)
++			defer client.Close()
++
++			for i := 0; i < 50; i++ {
++				conn, err := client.Dial(context.Background())
++				require.NoError(t, err)
++				_, err = conn.Write(make([]byte, size))
++				require.NoError(t, err)
++				require.NoError(t, conn.Close())
++				select {
++				case n := <-got:
++					require.EqualValues(t, size, n, "attempt %d", i)
++				case <-time.After(5 * time.Second):
++					t.Fatal("the server saw no end of the upload")
++				}
++			}
++		})
++	}
++}

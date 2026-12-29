@@ -1420,6 +1420,18 @@ Left out: veles closes a stream that nobody reads for 30 seconds. That would end
 Origin: Rerowros/veles 753da24 (P45, P55), the client side. Tests: `transport/muxcool`, also with the race detector.
 Delete together with 0037.
 
+### 0082 XHTTP: `Close` keeps the end of an upload
+
+In `stream-one` and `stream-up`, `Write` returned when the HTTP client had read the data, not when it had written it.
+`Close` resets the stream, so a connection closed right after its last write could lose that data. `Write` returns now
+once the client asks for more, which it does after writing. That is no proof that the server has read it.
+
+In `packet-up` (0038) data accepted between the last flush and the end of the writer was never sent. The last flush and
+the refusal of later writes are one step now.
+
+Origin: getmikan/Citrus 3459bb4f (Nemu-x), fitted to 0038. Tests: `transport/xhttp`, also with the race detector. Delete
+when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
