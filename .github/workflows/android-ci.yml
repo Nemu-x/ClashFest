@@ -146,4 +146,5 @@ jobs:
             github.com/metacubex/mihomo/adapter \
             github.com/metacubex/mihomo/adapter/outboundgroup \
             github.com/metacubex/mihomo/transport/xhttp \
-            github.com/metacubex/mihomo/dns
+            github.com/metacubex/mihomo/dns \
+            github.com/metacubex/mihomo/tunnel
