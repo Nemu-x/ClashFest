@@ -12,6 +12,7 @@ on:
       - feat/init-clashfest
     paths:
       - packaging/site/**
+      - docs/screenshots/**
       - .github/workflows/site.yml
   workflow_dispatch:
 
@@ -42,7 +43,7 @@ jobs:
 
       - name: Generate page
         run: |
-          python3 -m pip install --quiet pillow
+          python3 -m pip install --quiet pillow==12.2.0 segno==1.6.6
           python3 packaging/site/generate.py --out site
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
