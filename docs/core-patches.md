@@ -1374,6 +1374,15 @@ more. An answer, a caller that gave up and a closed connection end that, so noth
 Origin: Rerowros/veles 753da24 (P57); the limit is ours. Tests: `dns`, also with the race detector. Delete when upstream
 repeats queries.
 
+### 0078 DNS server: no wake-ups without a query
+
+With `dns.listen` in the profile the UDP server woke up every two seconds, the default read timeout of `miekg/dns`, to
+wait again. The timeout is a day now. Stopping the server does not wait for it. Without `dns.listen` nothing changes:
+the DNS of the TUN does not use this server.
+
+Origin: Rerowros/veles 753da24 (P72), only the timeout. Test: `dns`, also with the race detector. Delete when upstream
+has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

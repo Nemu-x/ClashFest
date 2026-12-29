@@ -1,0 +1,99 @@
+ClashFest core patch 0078: an idle UDP DNS server does not wake up.
+From Rerowros/veles 753da24 (GPL-3.0), only the read timeout.
+
+The UDP server of `dns.listen` woke up every two seconds without a query.
+
+diff --git a/dns/server.go b/dns/server.go
+index 7be82324..e1809e2b 100644
+--- a/dns/server.go
++++ b/dns/server.go
+@@ -3,6 +3,7 @@ package dns
+ import (
+ 	"context"
+ 	"net"
++	"time"
+ 
+ 	"github.com/metacubex/mihomo/common/sockopt"
+ 	"github.com/metacubex/mihomo/component/resolver"
+@@ -19,6 +20,10 @@ var (
+ 	dnsDefaultTTL uint32 = 600
+ )
+ 
++// udpServerReadTimeout is how often the UDP server wakes up without a query.
++// The default is 2 s. Shutdown does not wait for it.
++const udpServerReadTimeout = 24 * time.Hour
++
+ type Server struct {
+ 	service   resolver.Service
+ 	tcpServer *D.Server
+@@ -107,7 +112,7 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ 		}
+ 
+ 		log.Infoln("DNS server(UDP) listening at: %s", p.LocalAddr().String())
+-		server.udpServer = &D.Server{Addr: addr, PacketConn: p, Handler: server.UDPHandler()}
++		server.udpServer = newUDPServer(p, addr, server.UDPHandler())
+ 		_ = server.udpServer.ActivateAndServe()
+ 	}()
+ 
+@@ -125,6 +130,10 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
+ 
+ }
+ 
++func newUDPServer(p net.PacketConn, addr string, handler D.Handler) *D.Server {
++	return &D.Server{Addr: addr, PacketConn: p, Handler: handler, ReadTimeout: udpServerReadTimeout}
++}
++
+ // listenUDP binds the UDP socket of the listener. It stands apart from
+ // ReCreateServer so that a test can check this socket without the global
+ // server, whose fields the serving goroutines set.
+diff --git a/dns/server_idle_test.go b/dns/server_idle_test.go
+new file mode 100644
+index 00000000..9e703d66
+--- /dev/null
++++ b/dns/server_idle_test.go
+@@ -0,0 +1,45 @@
++package dns
++
++import (
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	D "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++type countedPacketConn struct {
++	net.PacketConn
++	deadlines atomic.Int32
++}
++
++func (c *countedPacketConn) SetReadDeadline(t time.Time) error {
++	c.deadlines.Add(1)
++	return c.PacketConn.SetReadDeadline(t)
++}
++
++// The DNS server of an idle core sleeps, still answers, and still stops at once.
++func TestIdleUDPServerSleeps(t *testing.T) {
++	p, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	pc := &countedPacketConn{PacketConn: p}
++	srv := newUDPServer(pc, "", D.HandlerFunc(func(w D.ResponseWriter, m *D.Msg) { _ = w.WriteMsg(new(D.Msg).SetReply(m)) }))
++	started, done := make(chan struct{}), make(chan error, 1)
++	srv.NotifyStartedFunc = func() { close(started) }
++	go func() { done <- srv.ActivateAndServe() }()
++	<-started
++
++	time.Sleep(2500 * time.Millisecond)
++	require.EqualValues(t, 1, pc.deadlines.Load(), "woken up without a query")
++	_, _, err = (&D.Client{Timeout: 2 * time.Second}).Exchange(new(D.Msg).SetQuestion("a.example.", D.TypeA), p.LocalAddr().String())
++	require.NoError(t, err)
++
++	require.NoError(t, srv.Shutdown())
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("the server still waits for a query after Shutdown")
++	}
++}
