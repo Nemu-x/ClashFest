@@ -1383,6 +1383,18 @@ the DNS of the TUN does not use this server.
 Origin: Rerowros/veles 753da24 (P72), only the timeout. Test: `dns`, also with the race detector. Delete when upstream
 has the change.
 
+### 0079 XHTTP: a closed connection is freed at once
+
+The HTTP/2 client keeps a pointer to a closed connection in its ping timer (45 s) and its idle timer (300 s), and
+through it the whole TLS state, about 60 KB each as measured by veles. The transport hands it a thin wrapper now that
+lets go of the connection when it is closed.
+
+`TestPacketUpCloseDuringWrite` covers a `Close` while another goroutine writes, which panics in some forks. The writer
+of 0038 never did.
+
+Origin: Rerowros/veles 753da24 (P63, the test after P53). Tests: `transport/xhttp`, also with the race detector. Delete
+when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
