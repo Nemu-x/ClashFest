@@ -1595,12 +1595,12 @@ index 00000000..c8bfd997
 +	// The NAT table lets go of it first: the next datagram opens a new session
 +	// however long this one takes to close.
 +	natTable.DeleteSender(s.key, s.sender, nil)
-+	s.sender.Close()
 +	s.mu.Lock()
 +	s.closed = true
 +	pc := s.pc
 +	s.mu.Unlock()
 +	s.cancel()
++	s.sender.Close() // last: it wakes a pending sniff, which looks at ctx then
 +	if pc != nil {
 +		_ = pc.Close()
 +	}
