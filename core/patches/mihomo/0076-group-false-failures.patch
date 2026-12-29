@@ -1,0 +1,374 @@
+ClashFest core patch 0076: a proxy group counts only failures of its server.
+From Rerowros/veles 753da24 (GPL-3.0), without its re-check of dead members and
+wider window. ErrFakeBusy is after getmikan/Citrus.
+
+A dial that its caller canceled, and one that desync refused because this device
+was busy, counted as a failure of the server and led to checks nobody needed.
+The counters were changed without the lock, and several checks of one group
+could run at a time.
+
+diff --git a/adapter/outboundgroup/chain.go b/adapter/outboundgroup/chain.go
+index 9b59074d..138cb134 100644
+--- a/adapter/outboundgroup/chain.go
++++ b/adapter/outboundgroup/chain.go
+@@ -73,7 +73,7 @@ func (c *Chain) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn,
+ 	conn, err := last.DialContext(ctx, metadata)
+ 	if err == nil {
+ 		conn.AppendToChains(c)
+-	} else {
++	} else if !callerGone(ctx) {
+ 		c.onDialFailed(last.Type(), err, c.GroupBase.healthCheck)
+ 	}
+ 	return conn, err
+diff --git a/adapter/outboundgroup/fallback.go b/adapter/outboundgroup/fallback.go
+index dc39228b..956f6619 100644
+--- a/adapter/outboundgroup/fallback.go
++++ b/adapter/outboundgroup/fallback.go
+@@ -35,7 +35,7 @@ func (f *Fallback) DialContext(ctx context.Context, metadata *C.Metadata) (C.Con
+ 	c, err := proxy.DialContext(ctx, metadata)
+ 	if err == nil {
+ 		c.AppendToChains(f)
+-	} else {
++	} else if !callerGone(ctx) {
+ 		f.onDialFailed(proxy.Type(), err, f.healthCheck)
+ 	}
+ 
+diff --git a/adapter/outboundgroup/false_failures_test.go b/adapter/outboundgroup/false_failures_test.go
+new file mode 100644
+index 00000000..f1129d38
+--- /dev/null
++++ b/adapter/outboundgroup/false_failures_test.go
+@@ -0,0 +1,179 @@
++package outboundgroup
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/adapter/provider"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++
++	"github.com/Nemu-x/desync"
++	"github.com/stretchr/testify/require"
++)
++
++const failuresURL = "http://127.0.0.1:1/"
++
++// silentNode never answers: a dial ends with its context.
++type silentNode struct{ *outbound.Base }
++
++func (n silentNode) DialContext(ctx context.Context, _ *C.Metadata) (C.Conn, error) {
++	<-ctx.Done()
++	return nil, fmt.Errorf("connect error: %w", ctx.Err())
++}
++
++func (n silentNode) ListenPacketContext(ctx context.Context, _ *C.Metadata) (C.PacketConn, error) {
++	<-ctx.Done()
++	return nil, fmt.Errorf("connect error: %w", ctx.Err())
++}
++
++func silent(name string) C.Proxy {
++	return adapter.NewProxy(silentNode{outbound.NewBase(outbound.BaseOption{Name: name, Type: C.Vless, UDP: true})})
++}
++
++// checkedProvider counts the checks and holds them until release is closed.
++type checkedProvider struct {
++	P.ProxyProvider
++	checks  atomic.Int32
++	release chan struct{}
++}
++
++func (p *checkedProvider) HealthCheck() {
++	p.checks.Add(1)
++	if p.release != nil {
++		<-p.release
++	}
++}
++
++func failuresGroup(t *testing.T, kind C.AdapterType, release chan struct{}, proxies ...C.Proxy) (C.ProxyAdapter, *GroupBase, *checkedProvider) {
++	t.Helper()
++	pd, err := provider.NewCompatibleProvider("p", proxies, provider.NewHealthCheck(proxies, "", 0, 0, true, nil))
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = pd.Close() })
++	checked := &checkedProvider{ProxyProvider: pd, release: release}
++	option := GroupCommonOption{Name: "group", URL: failuresURL, TestTimeout: 5000, MaxFailedTimes: 5}
++	providers := []P.ProxyProvider{checked}
++	direct := adapter.NewProxy(outbound.NewDirect())
++	switch kind {
++	case C.Fallback:
++		g, err := NewFallback(option, FallbackOption{}, direct, providers)
++		require.NoError(t, err)
++		return g, g.GroupBase, checked
++	case C.URLTest:
++		g, err := NewURLTest(option, URLTestOption{}, direct, providers)
++		require.NoError(t, err)
++		return g, g.GroupBase, checked
++	default:
++		g, err := NewLoadBalance(option, LoadBalanceOption{Strategy: "round-robin"}, direct, providers)
++		require.NoError(t, err)
++		return g, g.GroupBase, checked
++	}
++}
++
++var failureKinds = []C.AdapterType{C.Fallback, C.URLTest, C.LoadBalance}
++
++func (gb *GroupBase) failures() int {
++	gb.failedTestMux.Lock()
++	defer gb.failedTestMux.Unlock()
++	return gb.failedTimes
++}
++
++// A dial that its caller canceled says nothing about the server, one that ran
++// into its deadline does.
++func TestCanceledDialIsNoFailure(t *testing.T) {
++	for _, kind := range failureKinds {
++		for _, canceled := range []bool{true, false} {
++			t.Run(fmt.Sprintf("%s canceled=%v", kind, canceled), func(t *testing.T) {
++				g, gb, _ := failuresGroup(t, kind, nil, silent("a"))
++				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
++				defer cancel()
++				want := 1
++				if canceled {
++					cancel()
++					want = 0
++				}
++				_, err := g.DialContext(ctx, &C.Metadata{NetWork: C.TCP})
++				require.Error(t, err)
++				time.Sleep(100 * time.Millisecond) // failures are counted in the background
++				require.Equal(t, want, gb.failures())
++			})
++		}
++	}
++}
++
++// However many connections fail at once, the group runs one check, and the
++// failures during it do not start the next one.
++func TestFailuresStartOneCheck(t *testing.T) {
++	for _, kind := range failureKinds {
++		t.Run(kind.String(), func(t *testing.T) {
++			release := make(chan struct{})
++			_, gb, checked := failuresGroup(t, kind, release, silent("a"))
++			fail := func() {
++				var wg sync.WaitGroup
++				for i := 0; i < 50; i++ {
++					wg.Add(1)
++					go func() {
++						defer wg.Done()
++						gb.onDialFailed(C.Vless, errors.New("i/o timeout"), gb.healthCheck)
++						gb.onDialFailed(C.Vless, errors.New("connection refused"), gb.healthCheck)
++					}()
++				}
++				wg.Wait()
++			}
++			fail()
++			require.Eventually(t, func() bool { return checked.checks.Load() == 1 }, 5*time.Second, time.Millisecond)
++			fail()
++			time.Sleep(100 * time.Millisecond)
++			require.EqualValues(t, 1, checked.checks.Load())
++			close(release)
++			require.Eventually(t, func() bool { return !gb.failedTesting.Load() }, 5*time.Second, time.Millisecond)
++			require.Zero(t, gb.failures())
++
++			for i := 0; i < 4; i++ {
++				require.False(t, gb.countFailure())
++			}
++			gb.onDialSuccess()
++			require.Zero(t, gb.failures())
++
++			gb.onDialFailed(C.Desync, fmt.Errorf("%w: no slot", desync.ErrFakeBusy), gb.healthCheck)
++			time.Sleep(50 * time.Millisecond)
++			require.Zero(t, gb.failures(), "a busy fake queue counted as a failure")
++		})
++	}
++}
++
++// A group whose servers are all dead stays on them: neither it nor a group
++// around it goes DIRECT, which is only for a group without any proxy.
++func TestDeadGroupIsNotDirect(t *testing.T) {
++	for _, kind := range failureKinds {
++		for _, outer := range failureKinds {
++			t.Run(fmt.Sprintf("%s in %s", kind, outer), func(t *testing.T) {
++				a, b := silent("a"), silent("b")
++				inner, _, _ := failuresGroup(t, kind, nil, a, b)
++				g, _, _ := failuresGroup(t, outer, nil, adapter.NewProxy(inner))
++				for _, p := range []C.Proxy{a, b} {
++					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
++					_, err := p.URLTest(ctx, failuresURL, nil)
++					cancel()
++					require.Error(t, err)
++					require.False(t, p.AliveForTestUrl(failuresURL))
++				}
++				metadata := &C.Metadata{NetWork: C.TCP, Host: "site.example", DstPort: 443}
++				for i := 0; i < 5; i++ {
++					node := g.Unwrap(metadata, true)
++					for next := node; next != nil; next = next.Unwrap(metadata, true) {
++						node = next
++					}
++					require.Contains(t, []string{"a", "b"}, node.Name())
++				}
++			})
++		}
++	}
++}
+diff --git a/adapter/outboundgroup/groupbase.go b/adapter/outboundgroup/groupbase.go
+index eed45e0d..a4174521 100644
+--- a/adapter/outboundgroup/groupbase.go
++++ b/adapter/outboundgroup/groupbase.go
+@@ -15,6 +15,7 @@ import (
+ 	P "github.com/metacubex/mihomo/constant/provider"
+ 	"github.com/metacubex/mihomo/log"
+ 
++	"github.com/Nemu-x/desync"
+ 	"github.com/dlclark/regexp2"
+ 	"golang.org/x/exp/slices"
+ )
+@@ -262,6 +263,13 @@ func (gb *GroupBase) URLTest(ctx context.Context, url string, expectedStatus uti
+ 	}
+ }
+ 
++// callerGone reports that the caller itself gave up the dial: a DNS server that
++// lost the race, a session that ended. That says nothing about the server. An
++// expired deadline does.
++func callerGone(ctx context.Context) bool {
++	return errors.Is(ctx.Err(), context.Canceled)
++}
++
+ func (gb *GroupBase) onDialFailed(adapterType C.AdapterType, err error, fn func()) {
+ 	if adapterType == C.Direct || adapterType == C.Compatible || adapterType == C.Reject || adapterType == C.Pass || adapterType == C.RejectDrop {
+ 		return
+@@ -271,40 +279,57 @@ func (gb *GroupBase) onDialFailed(adapterType C.AdapterType, err error, fn func(
+ 		return
+ 	}
+ 
++	if errors.Is(err, desync.ErrFakeBusy) { // this device was busy, the server was not asked
++		return
++	}
++
+ 	go func() {
+ 		if strings.Contains(err.Error(), "connection refused") {
+ 			fn()
+ 			return
+ 		}
+ 
+-		gb.failedTestMux.Lock()
+-		defer gb.failedTestMux.Unlock()
+-
+-		gb.failedTimes++
+-		if gb.failedTimes == 1 {
+-			log.Debugln("ProxyGroup: %s first failed", gb.Name())
+-			gb.failedTime = time.Now()
+-		} else {
+-			if time.Since(gb.failedTime) > time.Duration(gb.testTimeout)*time.Millisecond {
+-				gb.failedTimes = 0
+-				return
+-			}
+-
+-			log.Debugln("ProxyGroup: %s failed count: %d", gb.Name(), gb.failedTimes)
+-			if gb.failedTimes >= gb.maxFailedTimes {
+-				log.Warnln("because %s failed multiple times, activate health check", gb.Name())
+-				fn()
+-			}
++		if gb.countFailure() {
++			log.Warnln("because %s failed multiple times, activate health check", gb.Name())
++			fn()
+ 		}
+ 	}()
+ }
+ 
+-func (gb *GroupBase) healthCheck() {
++// countFailure reports whether the failures add up to a health check. Those
++// that come while one runs do not count: it answers for them.
++func (gb *GroupBase) countFailure() bool {
++	gb.failedTestMux.Lock()
++	defer gb.failedTestMux.Unlock()
+ 	if gb.failedTesting.Load() {
++		return false
++	}
++
++	gb.failedTimes++
++	if gb.failedTimes == 1 {
++		log.Debugln("ProxyGroup: %s first failed", gb.Name())
++		gb.failedTime = time.Now()
++		return false
++	}
++	if time.Since(gb.failedTime) > time.Duration(gb.testTimeout)*time.Millisecond {
++		gb.failedTimes = 0
++		return false
++	}
++	log.Debugln("ProxyGroup: %s failed count: %d", gb.Name(), gb.failedTimes)
++	return gb.failedTimes >= gb.maxFailedTimes
++}
++
++func (gb *GroupBase) resetFailures() {
++	gb.failedTestMux.Lock()
++	defer gb.failedTestMux.Unlock()
++	gb.failedTimes = 0
++}
++
++func (gb *GroupBase) healthCheck() {
++	if !gb.failedTesting.CompareAndSwap(false, true) {
+ 		return
+ 	}
+ 
+-	gb.failedTesting.Store(true)
+ 	wg := sync.WaitGroup{}
+ 	for _, proxyProvider := range gb.providers {
+ 		wg.Add(1)
+@@ -316,12 +341,12 @@ func (gb *GroupBase) healthCheck() {
+ 	}
+ 
+ 	wg.Wait()
++	gb.resetFailures()
+ 	gb.failedTesting.Store(false)
+-	gb.failedTimes = 0
+ }
+ 
+ func (gb *GroupBase) onDialSuccess() {
+ 	if !gb.failedTesting.Load() {
+-		gb.failedTimes = 0
++		gb.resetFailures()
+ 	}
+ }
+diff --git a/adapter/outboundgroup/loadbalance.go b/adapter/outboundgroup/loadbalance.go
+index e6439042..5bef1bc4 100644
+--- a/adapter/outboundgroup/loadbalance.go
++++ b/adapter/outboundgroup/loadbalance.go
+@@ -125,7 +125,7 @@ func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c
+ 
+ 	if err == nil {
+ 		c.AppendToChains(lb)
+-	} else {
++	} else if !callerGone(ctx) {
+ 		lb.onDialFailed(proxy.Type(), err, lb.healthCheck)
+ 	}
+ 
+diff --git a/adapter/outboundgroup/urltest.go b/adapter/outboundgroup/urltest.go
+index ed321df4..bb18aca4 100644
+--- a/adapter/outboundgroup/urltest.go
++++ b/adapter/outboundgroup/urltest.go
+@@ -60,7 +60,7 @@ func (u *URLTest) DialContext(ctx context.Context, metadata *C.Metadata) (c C.Co
+ 	c, err = proxy.DialContext(ctx, metadata)
+ 	if err == nil {
+ 		c.AppendToChains(u)
+-	} else {
++	} else if !callerGone(ctx) {
+ 		u.onDialFailed(proxy.Type(), err, u.healthCheck)
+ 	}
+ 
+@@ -83,7 +83,7 @@ func (u *URLTest) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
+ 	pc, err := proxy.ListenPacketContext(ctx, metadata)
+ 	if err == nil {
+ 		pc.AppendToChains(u)
+-	} else {
++	} else if !callerGone(ctx) {
+ 		u.onDialFailed(proxy.Type(), err, u.healthCheck)
+ 	}
+ 

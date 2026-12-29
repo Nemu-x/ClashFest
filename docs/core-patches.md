@@ -1352,6 +1352,19 @@ download still delivers whatever the server sends until then.
 Origin: getmikan/Citrus a4a1c43f (Nemu-x), fitted to the pipelined writer of 0038. Tests: `transport/xhttp`, also with
 the race detector. Delete when upstream has the change.
 
+### 0076 Proxy groups: only failures of the server count
+
+After a few failed dials a group checks all of its servers. A dial that its caller canceled counted too (a DNS server
+that lost the race, a session that ended), and so did `ErrFakeBusy` of desync, which means this device was busy. Neither
+does now; an expired deadline still counts. The counters are changed under their lock, a group runs one check at a time,
+and failures that come during a check do not start the next one. `powersave` is not touched.
+
+A test also pins that a group with only dead servers, nested or not, stays on them and never turns to `DIRECT`. That is
+for groups without any proxy (`empty-fallback`), as in upstream.
+
+Origin: Rerowros/veles 753da24 (P54), only these parts. Tests: `adapter/outboundgroup`, also with the race detector.
+Delete when upstream has the change.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a
