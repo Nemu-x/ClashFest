@@ -1432,6 +1432,18 @@ the refusal of later writes are one step now.
 Origin: getmikan/Citrus 3459bb4f (Nemu-x), fitted to 0038. Tests: `transport/xhttp`, also with the race detector. Delete
 when upstream has the change.
 
+### 0083 The sniffer and the core's own connections
+
+The sniffer looks at connections of clients only. Those the core opens itself go where the config says.
+
+Origin: own code.
+
+### 0084 Shadowsocks: the length of a datagram
+
+The length of a datagram is checked before it is decrypted.
+
+Origin: own code.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

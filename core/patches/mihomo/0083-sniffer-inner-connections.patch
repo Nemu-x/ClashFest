@@ -1,0 +1,37 @@
+ClashFest core patch 0083: the sniffer leaves the core's own connections alone.
+
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 291622fc..8beb13e7 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -293,6 +293,12 @@ func needLookupIP(metadata *C.Metadata) bool {
+ 	return resolver.MappingEnabled() && metadata.Host == "" && metadata.DstIP.IsValid()
+ }
+ 
++// maySniff reports whether the sniffer may look at the connection. The core's
++// own connections go where the config says, so it leaves them alone.
++func maySniff(metadata *C.Metadata) bool {
++	return metadata.Type != C.INNER
++}
++
+ func preHandleMetadata(metadata *C.Metadata) error {
+ 	// preprocess enhanced-mode metadata
+ 	if needLookupIP(metadata) {
+@@ -451,7 +457,7 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
+ 		session = newUDPSession(metadata)
+ 		sender := newPacketSender()
+-		if sniffingEnable && snifferDispatcher.Enable() {
++		if sniffingEnable && snifferDispatcher.Enable() && maySniff(metadata) {
+ 			return session.wrap(snifferDispatcher.UDPSniff(packet, sender))
+ 		}
+ 		return session.wrap(sender)
+@@ -565,7 +571,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 
+ 	conn := connCtx.Conn()
+ 	conn.ResetPeeked() // reset before sniffer
+-	if sniffingEnable && snifferDispatcher.Enable() {
++	if sniffingEnable && snifferDispatcher.Enable() && maySniff(metadata) {
+ 		// Try to sniff a domain when `preHandleMetadata` failed, this is usually
+ 		// caused by a "Fake DNS record missing" error when enhanced-mode is fake-ip.
+ 		if snifferDispatcher.TCPSniff(conn, metadata) {
