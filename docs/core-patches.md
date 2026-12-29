@@ -1395,6 +1395,16 @@ of 0038 never did.
 Origin: Rerowros/veles 753da24 (P63, the test after P53). Tests: `transport/xhttp`, also with the race detector. Delete
 when upstream has the change.
 
+### 0080 Failed connections: the proxy a load-balance group used
+
+The list of failed connections (0053) asked the groups after the failure what they use. A `load-balance` group picks
+anew for every connection, so the list named another proxy than the one that failed. The error of the dial carries the
+proxy now, through nested groups as well, and a connection that fails in a deferred handshake carries its chain. The
+text of the error does not change.
+
+Origin: getmikan/Citrus bff12aca (Nemu-x), fitted to 0053. Test: `tunnel`, also with the race detector. Delete together
+with 0053.
+
 ### Looked at and left out (2026-12-24)
 
 - QUIC session resumption (veles `quic_resumption.go`): saves certificate bytes on a reconnect, not a

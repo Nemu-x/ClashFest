@@ -1,0 +1,263 @@
+ClashFest core patch 0080: failed connections name the right proxy.
+From getmikan/Citrus bff12aca by Nemu-x, fitted to 0053.
+
+The history of failed connections asked a load-balance group after the dial
+which proxy it uses, and a round-robin group names the next one then. The error
+of the dial carries the proxy now, and a connection that fails in a deferred
+handshake its chain.
+
+diff --git a/adapter/outboundgroup/loadbalance.go b/adapter/outboundgroup/loadbalance.go
+index 5bef1bc4..0aa0d891 100644
+--- a/adapter/outboundgroup/loadbalance.go
++++ b/adapter/outboundgroup/loadbalance.go
+@@ -128,6 +128,9 @@ func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c
+ 	} else if !callerGone(ctx) {
+ 		lb.onDialFailed(proxy.Type(), err, lb.healthCheck)
+ 	}
++	if err != nil {
++		err = &C.GroupDialError{Group: lb.Name(), Proxy: proxy, Err: err}
++	}
+ 
+ 	if N.NeedHandshake(c) {
+ 		c = callback.NewFirstWriteCallBackConn(c, func(err error) {
+@@ -144,14 +147,13 @@ func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c
+ 
+ // ListenPacketContext implements C.ProxyAdapter
+ func (lb *LoadBalance) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (pc C.PacketConn, err error) {
+-	defer func() {
+-		if err == nil {
+-			pc.AppendToChains(lb)
+-		}
+-	}()
+-
+ 	proxy := lb.Unwrap(metadata, true)
+-	return proxy.ListenPacketContext(ctx, metadata)
++	pc, err = proxy.ListenPacketContext(ctx, metadata)
++	if err != nil {
++		return nil, &C.GroupDialError{Group: lb.Name(), Proxy: proxy, Err: err}
++	}
++	pc.AppendToChains(lb)
++	return pc, nil
+ }
+ 
+ // SupportUDP implements C.ProxyAdapter
+diff --git a/constant/dial_error.go b/constant/dial_error.go
+new file mode 100644
+index 00000000..b27a064b
+--- /dev/null
++++ b/constant/dial_error.go
+@@ -0,0 +1,38 @@
++package constant
++
++import "errors"
++
++// GroupDialError is a failed dial of a group that picks a proxy anew for every
++// connection. It keeps the proxy: asking the group again names another one.
++type GroupDialError struct {
++	Group string // name of the group
++	Proxy Proxy  // the one it had picked
++	Err   error
++}
++
++func (e *GroupDialError) Error() string { return e.Err.Error() }
++func (e *GroupDialError) Unwrap() error { return e.Err }
++
++// PickedBy returns the proxy group had picked for the dial that failed with
++// err, or nil when err does not tell.
++func PickedBy(err error, group string) Proxy {
++	var e *GroupDialError
++	for errors.As(err, &e) {
++		if e.Group == group {
++			return e.Proxy
++		}
++		err = e.Err
++	}
++	return nil
++}
++
++// ConnError is an error of a connection that was dialed and failed before it
++// was used, in the handshake sent with the first write.
++type ConnError struct {
++	Chains         Chain
++	ProviderChains Chain
++	Err            error
++}
++
++func (e *ConnError) Error() string { return e.Err.Error() }
++func (e *ConnError) Unwrap() error { return e.Err }
+diff --git a/tunnel/failed_load_balance_test.go b/tunnel/failed_load_balance_test.go
+new file mode 100644
+index 00000000..00cff74d
+--- /dev/null
++++ b/tunnel/failed_load_balance_test.go
+@@ -0,0 +1,130 @@
++//go:build go1.22
++
++package tunnel_test
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/netip"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/adapter/outboundgroup"
++	"github.com/metacubex/mihomo/adapter/provider"
++	"github.com/metacubex/mihomo/component/loopback"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++	RC "github.com/metacubex/mihomo/rules/common"
++	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// namedFailure fails with its own name in the error; lazy fails in the first
++// write instead of the dial, as an outbound with a deferred handshake does.
++type namedFailure struct {
++	*outbound.Base
++	lazy bool
++}
++
++// fail stops the retries of the tunnel, so one connection is one dial.
++func (o namedFailure) fail() error { return fmt.Errorf("%w by %s", loopback.ErrReject, o.Name()) }
++
++func (o namedFailure) DialContext(context.Context, *C.Metadata) (C.Conn, error) {
++	if o.lazy {
++		c, _ := net.Pipe()
++		return outbound.NewConn(lazyConn{c, o.fail()}, o), nil
++	}
++	return nil, o.fail()
++}
++
++func (o namedFailure) ListenPacketContext(context.Context, *C.Metadata) (C.PacketConn, error) {
++	return nil, o.fail()
++}
++
++type lazyConn struct {
++	net.Conn
++	err error
++}
++
++func (c lazyConn) NeedHandshake() bool       { return true }
++func (c lazyConn) Write([]byte) (int, error) { return 0, c.err }
++
++func newLoadBalance(t *testing.T, name string, proxies ...C.Proxy) C.Proxy {
++	t.Helper()
++	pd, err := provider.NewCompatibleProvider(name, proxies, provider.NewHealthCheck(proxies, "", 0, 0, true, nil))
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = pd.Close() })
++	lb, err := outboundgroup.NewLoadBalance(outboundgroup.GroupCommonOption{Name: name},
++		outboundgroup.LoadBalanceOption{Strategy: "round-robin"}, proxies[0], []P.ProxyProvider{pd})
++	require.NoError(t, err)
++	return adapter.NewProxy(lb)
++}
++
++// The history names the proxy that failed, not the one a round-robin group
++// would pick next.
++func TestFailedConnectionsNameTheProxyOfLoadBalance(t *testing.T) {
++	for _, lazy := range []bool{false, true} {
++		for _, nested := range []bool{false, true} {
++			t.Run(fmt.Sprintf("lazy=%v,nested=%v", lazy, nested), func(t *testing.T) {
++				var proxies []C.Proxy
++				for _, name := range []string{"a", "b", "c"} {
++					proxies = append(proxies, adapter.NewProxy(namedFailure{outbound.NewBase(outbound.BaseOption{Name: name, Type: C.Socks5, UDP: true, ProviderName: "from-" + name}), lazy}))
++				}
++				group := newLoadBalance(t, "balance", proxies...)
++				want := func(leaf string) C.Chain { return C.Chain{leaf, "balance"} }
++				if nested {
++					group = newLoadBalance(t, "outer", group)
++					want = func(leaf string) C.Chain { return C.Chain{leaf, "balance", "outer"} }
++				}
++				tunnel.UpdateProxies(map[string]C.Proxy{group.Name(): group}, nil)
++				tunnel.UpdateRules([]C.Rule{RC.NewMatch(group.Name())}, nil, nil)
++				tunnel.SetMode(tunnel.Rule)
++				tunnel.OnRunning()
++				statistic.DefaultManager.ClearFailed()
++				t.Cleanup(func() {
++					statistic.DefaultManager.ClearFailed()
++					tunnel.OnSuspend()
++					tunnel.UpdateRules(nil, nil, nil)
++				})
++				history := func() []*statistic.FailedConnection {
++					return statistic.DefaultManager.FailedConnections(0).Connections
++				}
++
++				for i := 0; i < 4; i++ {
++					client, server := net.Pipe()
++					tunnel.Tunnel.HandleTCPConn(server, &C.Metadata{
++						NetWork: C.TCP, Type: C.SOCKS5, Host: fmt.Sprintf("tcp%d.example", i), DstPort: 443,
++						SrcIP: netip.MustParseAddr("127.0.0.1"), SrcPort: 40000,
++					})
++					_ = client.Close()
++				}
++				for i := 0; i < 4; i++ {
++					src := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(45000+i))
++					tunnel.Tunnel.HandleUDPPacket(&e2ePacket{data: []byte("x"), src: net.UDPAddrFromAddrPort(src)}, &C.Metadata{
++						NetWork: C.UDP, Type: C.SOCKS5, DstIP: netip.AddrFrom4([4]byte{192, 0, 2, byte(1 + i)}), DstPort: 53,
++						SrcIP: src.Addr(), SrcPort: src.Port(),
++					})
++				}
++				require.Eventually(t, func() bool { return len(history()) == 8 }, 10*time.Second, 10*time.Millisecond)
++
++				seen := map[string]int{}
++				for _, fc := range history() {
++					leaf := fc.Error[strings.LastIndex(fc.Error, " ")+1:]
++					assert.Equal(t, want(leaf), fc.Chain, "%s: %s", fc.Metadata.NetWork, fc.Error)
++					if assert.Len(t, fc.ProviderChain, len(fc.Chain)) {
++						assert.Equal(t, "from-"+leaf, fc.ProviderChain[0])
++					}
++					seen[leaf]++
++				}
++				assert.Len(t, seen, 3, "the group went round")
++			})
++		}
++	}
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 291622fc..197dbf1e 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -631,6 +631,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 							return
+ 						}
+ 					}
++					err = &C.ConnError{Chains: remoteConn.Chains(), ProviderChains: remoteConn.ProviderChains(), Err: err}
+ 					remoteConn = nil
+ 				}
+ 			}()
+@@ -668,12 +669,25 @@ func handleTCPConn(connCtx C.ConnContext) {
+ }
+ 
+ // recordFailed keeps a failed dial for the connection list (ClashFest core
+-// patch 0053), under the node the groups of proxy point to now.
++// patch 0053). A connection that failed in its handshake knows its chain (0080).
++// Otherwise err names the proxy a load-balance group had picked, and the other
++// groups are asked what they point to now.
+ func recordFailed(metadata *C.Metadata, rule C.Rule, proxy C.Proxy, err error, start time.Time) {
+ 	var chain, providerChain C.Chain
+-	for p := proxy; p != nil; p = p.Unwrap(metadata, false) {
++	p := proxy
++	var connErr *C.ConnError
++	if errors.As(err, &connErr) {
++		chain, providerChain = connErr.Chains, connErr.ProviderChains
++		p = nil
++	}
++	for p != nil {
+ 		chain = append(C.Chain{p.Name()}, chain...)
+ 		providerChain = append(C.Chain{p.ProxyInfo().ProviderName}, providerChain...)
++		if picked := C.PickedBy(err, p.Name()); picked != nil {
++			p = picked
++			continue
++		}
++		p = p.Unwrap(metadata, false)
+ 	}
+ 	statistic.DefaultManager.RecordFailed(metadata, chain, providerChain, rule, err, start)
+ }
